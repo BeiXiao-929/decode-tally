@@ -1,0 +1,38 @@
+# =============================================================================
+# llm-decode-kernels 依赖锁定
+# 版本不可随意升级：Triton 小版本变化会改变生成的 PTX，足以吞掉 3% 的收益，
+# 一旦漂移则历史收益数据不可归因（见 docs/technical_report.md 第 2 节）。
+#
+# 安装（CUDA 12.1 wheel 源）：
+#   pip install -r requirements.txt \
+#       --extra-index-url https://download.pytorch.org/whl/cu121
+#
+# 系统前置：
+#   - NVIDIA 驱动 >= 550.54（CUDA 12.4 runtime 兼容 12.1 wheel）
+#   - CUDA Toolkit 12.1（nvcc，编译 cuda_gemm/*.cu 必需），nvcc --version 必须与 torch.version.cuda 同主版本
+#   - Nsight Systems >= 2024.4，Nsight Compute >= 2024.2
+# =============================================================================
+
+# ---- 计算/框架层（核心锁定项）----
+torch==2.4.1
+triton==3.0.0
+vllm==0.6.3.post1
+
+# ---- 模型与推理 ----
+transformers==4.45.2
+tokenizers==0.20.1
+accelerate==1.0.1
+
+# ---- 数值与数据 ----
+numpy==1.26.4          # 2.x 会破坏部分 vllm 0.6.x 依赖，勿升
+pandas==2.2.3
+pyyaml==6.0.2
+
+# ---- 出图 ----
+matplotlib==3.9.2
+
+# ---- 测试与工具 ----
+pytest==8.3.3
+psutil==6.0.0
+nvidia-ml-py==12.560.30  # pynvml，用于读取 SM/显存时钟与功耗
+tqdm==4.66.5

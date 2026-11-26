@@ -1,0 +1,13 @@
+# 换行统一为 LF：仓库里有 Makefile 与 .sh，CRLF 会让 make/bash 直接报错
+* text=auto eol=lf
+
+# 二进制文件不要做文本转换
+*.png binary
+*.jpg binary
+*.pdf binary
+
+# 这两个必须保持 LF，否则 Windows 检出后在 WSL/Linux 上无法执行
+Makefile text eol=lf
+*.sh text eol=lf
+*.cu text eol=lf
+*.h text eol=lf

@@ -1,0 +1,4 @@
+op,baseline,fused
+rmsnorm,7.4,1.2
+rope,9.9,1.6
+swiglu,2.2,1.1
