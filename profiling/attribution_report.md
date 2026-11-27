@@ -162,8 +162,8 @@ swiglu 只有 1.50→1.21，因为它本来就是 2 个 kernel、字节比 1.67�
 | 只看 `cudaLaunchKernel` 数 fused | 应等于调用次数 | 3 / 14 / 2 | Triton 走 Driver API（`cuLaunchKernel`），漏数一半 ⇒ 必须两个计数器相加 |
 | 1 s 墙钟预热用在 cuBLAS | 让各尺寸可比 | 大尺寸 GFLOPS 掉 28% | 预热把 cuBLAS 推进功耗墙；V1 只吃 7%–8% 峰值不受影响 ⇒ 预热是双刃剑 |
 | 用 `clocks.sm` 算 `%peak` | 得到利用率 | 同一份 894.7 GFLOPS 被算成 7.7% / 5.6% | 当前时钟在 1890–2600 间漂；`clocks.max.sm` 又给出 3105 ⇒ **本机 `%peak` 不成立，该列已删除** |
-| swiglu 融合后单位吞吐 | 应上升 | 244.1 → 188.2 GB/s（**下降**） | 融合版只搬 3E 且跑得更短，发射摊不掉；PyTorch elementwise 已向量化到峰值九成，我们的 Triton kernel 是标量 load（69%） ⇒ V6 向量化的动机 |
-| rope 的 B=128 带宽 | 接近 rmsnorm | 只有 106.9 GB/s（39% 峰值） | grid 按 `N×heads` 起、每 program 只处理 128 元素、`num_warps=1`，ILP 太低 ⇒ 改进项已列入 TODO |
+| swiglu 融合后单位吞吐 | 应上升 | 254.6 → 184.5 GB/s（**下降**） | 融合版只搬 3E 且跑得更短，发射摊不掉；PyTorch elementwise 已向量化到峰值九成以上，我们的 Triton kernel 是标量 load（68%） ⇒ V6 向量化的动机 |
+| rope 的 B=128 带宽 | 接近 rmsnorm | 只有 87.2 GB/s（32% 峰值） | grid 按 `N×heads` 起、每 program 只处理 128 元素、`num_warps=1`，ILP 太低 ⇒ 改进项已列入 TODO |
 | V2 / V4 / V8 的 GFLOPS | 逐版提升 | 未实现（骨架） | 骨架代码跑出来的数不是证据，宁缺毋滥 |
 
 ---

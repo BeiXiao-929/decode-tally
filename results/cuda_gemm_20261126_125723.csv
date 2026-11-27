@@ -1,9 +1,0 @@
-# gpu=NVIDIA GeForce RTX 4060 Laptop GPU; gpu_mem_gb=8.0; driver=621.01; cuda=12.1; torch=2.4.1; triton=3.0.0; vllm=None; clock_sm_mhz=2580; clock_mem_mhz=8001; clock_max_sm_mhz=3105; seed=1234; host=local; platform=Linux-6.18.33.2-microsoft-standard-WSL2; collected_at=2026-11-26T12:57:23; module=cuda_gemm.benchmark; arch=sm_89; peak_gflops=19077.1
-# meta warmup=20; warmup_ms=1000.0; iters=20; repeats=3
-version,M,N,K,median_ms,p10_ms,p90_ms,gflops,pct_peak,gbytes,error_max,error_cnt,check_mode,ratio_to_cublas,repeats,run_spread_pct,arch
-v1_naive,512,512,512,0.2818,0.2816,0.2826,952.49,4.99,11.16,8.106e-06,0,full,0.1381,3,0.01,sm_89
-cublas,512,512,512,0.0389,0.038,0.0786,6898.53,36.16,80.84,2.891e-06,0,full,1.0,3,5.26,sm_89
-v1_naive,1024,1024,1024,2.3849,2.3839,2.3859,900.45,4.72,5.28,1.144e-05,0,sampled,0.1297,3,21.08,sm_89
-cublas,1024,1024,1024,0.3092,0.3072,0.3113,6944.21,36.4,40.69,3.606e-06,0,sampled,1.0,3,4.97,sm_89
-v1_naive,2048,2048,2048,19.9946,19.4703,20.1236,859.22,4.5,2.52,3.052e-05,0,sampled,0.1557,3,11.58,sm_89
-cublas,2048,2048,2048,3.114,2.5139,3.4202,5517.01,28.92,16.16,3.052e-05,0,sampled,1.0,3,0.76,sm_89

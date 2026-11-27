@@ -1,5 +1,0 @@
-# gpu=NVIDIA GeForce RTX 4060 Laptop GPU; gpu_mem_gb=8.0; driver=621.01; cuda=12.1; torch=2.4.1; triton=3.0.0; vllm=None; clock_sm_mhz=2220; clock_mem_mhz=8001; clock_max_sm_mhz=3105; seed=1234; host=local; platform=Linux-6.18.33.2-microsoft-standard-WSL2; collected_at=2026-11-26T14:44:29; module=cuda_gemm.benchmark; arch=sm_89; peak_gflops=None
-# meta warmup=20; warmup_ms=1000.0; iters=20; repeats=1
-version,M,N,K,median_ms,p10_ms,p90_ms,gflops,pct_peak,gbytes,error_max,error_cnt,check_mode,ratio_to_cublas,repeats,run_spread_pct,arch
-v5_thread_tiling_2d,512,512,512,0.0809,0.0799,0.0809,3318.28,__FILL__,38.89,8.106e-06,0,full,0.8987,1,0.0,sm_89
-cublas,512,512,512,0.0727,0.043,0.1178,3692.17,__FILL__,43.27,2.891e-06,0,full,1.0,1,0.0,sm_89

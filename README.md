@@ -95,7 +95,7 @@ make run-all
 
 ## 核心结果（本机实测；每张表下面写了协议、样本量与不能比的那两行）
 
-### 1. 单算子（RTX 4060 Laptop 8GB / fp16 / warmup 20 / iters 100 / flush L2）
+### 1. 单算子（RTX 4060 Laptop 8GB / fp16 / warmup 20 / iters 200 / flush L2）
 
 B=1（Decode 的真实形状，延迟敏感）：
 
@@ -120,8 +120,8 @@ B=128（同一份代码，进入带宽受限区，收益收窄）：
 > 两个必须一起看的现象：
 > **① B=1 的加速比远高于字节比**（rmsnorm 3.29× vs 5/4=1.25）——多出来的部分来自
 > 「5 次 launch 变 1 次」；**② B=128 时 swiglu 的 fused 带宽反而更低**
-> （244.1 → 188.2）——PyTorch elementwise 已向量化到峰值的九成，而本仓库的 Triton
-> kernel 是标量 load，只有 69%。收益全部来自字节数，没有效率红利。
+> （254.6 → 184.5）——PyTorch elementwise 已向量化到峰值的九成以上，而本仓库的 Triton
+> kernel 是标量 load，只有 68%。收益全部来自字节数，没有效率红利。
 >
 > `kernel 数`只给 B=1：WSL2 下 CUPTI 不上报 GPU kernel 事件，但 **API 层是通的**，
 > 所以用 nsys 的 `cuda_api_sum` 数「每次调用发了几次 launch」（Runtime `cudaLaunchKernel`
@@ -146,7 +146,7 @@ B=128（同一份代码，进入带宽受限区，收益收窄）：
 | V8 | warp tiling + padding | 同上 | N/A（骨架） | — | — |
 | cuBLAS | 对照组 | — | 6610.4 | — | 100% |
 
-> 倍数 = 相对链上**前一个已实测版本**（V1 为基准）；`※` = 分子分母来自不同 CSV，只能当量级看；`N/A（骨架）` = 这一版还没实现，不是没跑。
+> 倍数 = 相对链上**前一个已实测版本**（V1 为基准）；`N/A（骨架）` = 这一版还没实现，不是没跑。
 > 数据来自 `results/cuda_gemm_20261127_124611.csv`（M=N=K=2048，同轮）。
 <!-- /AUTO:gemm -->
 
@@ -348,7 +348,7 @@ llm-decode-kernels/
 | [`benchmarks/README.md`](benchmarks/README.md) | 基线宽表、HTTP 压测、合成 decode 三个入口，以及每张图怎么读 | 想重跑端到端 |
 
 > 三个约定贯穿全部文档：**没实测的数字写 `N/A` 并给原因**；**跨轮的数字不许直接比**
-> （表里用 `※` 标出）；**同一张表只在一处自动生成**（`make fill`），其余地方只引用。
+> （所以每张表只放同一轮的行，混轮的行不进表）；**同一张表只在一处自动生成**（`make fill`），其余地方只引用。
 
 ---
 

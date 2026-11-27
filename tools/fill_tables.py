@@ -385,7 +385,10 @@ def build_synth() -> Optional[str]:
                  "差额来自 baseline 每层多发的 ~19 个 Python op 调度开销。"
                  "vLLM 用 CUDA Graph 已经把这块吃掉了（实测 TPOT 135 GB/s，介于本表两行之间），"
                  "所以真实系统的剩余空间是**字节数**，量级 5%–15%。")
-    lines.append("> 可迁移的结论是**带宽效率**：同一份 decode 逻辑，换算子后 100 → 158 GB/s。")
+    # 带宽数字必须从 CSV 算，不能写死：上一版把旧的 100 → 158 硬编码在这里，
+    # 于是每次重新回填都会用旧轮次的数字覆盖掉本表刚算出的新值。
+    lines.append("> 可迁移的结论是**带宽效率**：同一份 decode 逻辑，换算子后 "
+                 f"{float(pick(b, 'eff_gbps')):.0f} → {float(pick(f, 'eff_gbps')):.0f} GB/s。")
     return "\n".join(lines)
 
 
