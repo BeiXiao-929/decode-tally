@@ -30,7 +30,8 @@ TODO
 from __future__ import annotations
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from triton_ops import reference as R
 from triton_ops.rmsnorm_residual import fused_add_rmsnorm

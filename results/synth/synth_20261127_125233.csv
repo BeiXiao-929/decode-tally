@@ -1,0 +1,5 @@
+# gpu=NVIDIA GeForce RTX 4060 Laptop GPU; gpu_mem_gb=8.0; driver=621.01; cuda=12.1; torch=2.4.1; triton=3.0.0; vllm=None; clock_sm_mhz=2595; clock_mem_mhz=8001; clock_max_sm_mhz=3105; seed=1234; host=local; platform=Linux-6.18.33.2-microsoft-standard-WSL2; collected_at=2026-11-27T12:52:33; module=benchmarks.synth_decode; note=synthetic-1B-random-weights
+# meta steps=64; warmup=5; batches=1; ridge_ai=42.7
+batch,impl,median_ms,p10_ms,p90_ms,tok_s,eff_gbps,arith_intensity,regime,speedup,layers,hidden,kv_len,params_b,step_bytes_gb
+1,baseline,16.49,15.788,17.8309,60.64,132.8,1.03,memory-bound,1.0,24,2048,512,1.082,2.19
+1,fused,12.0586,11.4493,26.1468,82.93,181.6,1.03,memory-bound,1.367,24,2048,512,1.082,2.19

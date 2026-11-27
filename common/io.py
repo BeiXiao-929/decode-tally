@@ -104,7 +104,7 @@ def read_csv(path: str | Path) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
 def write_json(path: str | Path, obj: Any) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    path.write_bytes((json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return path
 
 
@@ -134,5 +134,5 @@ def write_markdown(
         lines.append("|" + "|".join(["---"] * len(cols)) + "|")
         for r in rows:
             lines.append("| " + " | ".join(str(r.get(c, FILL)) for c in cols) + " |")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
     return path

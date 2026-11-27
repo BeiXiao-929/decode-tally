@@ -1,0 +1,13 @@
+# gpu=NVIDIA GeForce RTX 4060 Laptop GPU; gpu_mem_gb=8.0; driver=621.01; cuda=12.1; torch=2.4.1; triton=3.0.0; vllm=None; clock_sm_mhz=2580; clock_mem_mhz=8001; clock_max_sm_mhz=3105; seed=1234; host=local; platform=Linux-6.18.33.2-microsoft-standard-WSL2; collected_at=2026-11-27T12:52:49; module=benchmarks.synth_decode; note=synthetic-1B-random-weights
+# meta steps=32; warmup=5; batches=1,2,4,8,16; ridge_ai=42.7
+batch,impl,median_ms,p10_ms,p90_ms,tok_s,eff_gbps,arith_intensity,regime,speedup,layers,hidden,kv_len,params_b,step_bytes_gb
+1,baseline,18.9851,16.9267,22.4061,52.67,115.3,1.03,memory-bound,1.0,24,2048,512,1.082,2.19
+1,fused,18.4596,11.6685,28.3566,54.17,118.6,1.03,memory-bound,1.028,24,2048,512,1.082,2.19
+2,baseline,22.6831,15.6611,23.4107,88.17,97.6,2.05,memory-bound,1.0,24,2048,512,1.082,2.215
+2,fused,13.3873,13.2536,16.086,149.4,165.4,2.05,memory-bound,1.694,24,2048,512,1.082,2.215
+4,baseline,18.6235,18.4332,19.2923,214.78,121.6,4.0,memory-bound,1.0,24,2048,512,1.082,2.265
+4,fused,16.1848,16.0819,29.3458,247.14,140.0,4.0,memory-bound,1.151,24,2048,512,1.082,2.265
+8,baseline,25.6072,24.7716,38.3427,312.41,92.4,7.66,memory-bound,1.0,24,2048,512,1.082,2.366
+8,fused,22.3503,22.2546,23.3626,357.94,105.9,7.66,memory-bound,1.146,24,2048,512,1.082,2.366
+16,baseline,39.7967,39.3216,41.9564,402.04,64.5,14.12,memory-bound,1.0,24,2048,512,1.082,2.567
+16,fused,46.8845,36.4513,63.1982,341.26,54.8,14.12,memory-bound,0.849,24,2048,512,1.082,2.567

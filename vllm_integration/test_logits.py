@@ -37,7 +37,8 @@ import os
 from typing import Any, Dict, Optional
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from common import io
 from common.env import collect, set_seed

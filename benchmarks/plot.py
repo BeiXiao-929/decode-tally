@@ -201,6 +201,12 @@ def _draw_ops(ax, df: pd.DataFrame) -> bool:
 def _draw_serve(ax_tpot, ax_tput, df: pd.DataFrame) -> bool:
     if df.empty or "concurrency" not in df.columns:
         return False
+    # 若新压测脚本同时扫了多个 out_len / input_len，固定取单切片绘图避免混叠
+    if "out_len" in df.columns and df["out_len"].nunique(dropna=True) > 1:
+        prefer = 128 if (df["out_len"] == 128).any() else df["out_len"].dropna().max()
+        df = df[df["out_len"] == prefer]
+    if "input_len_target" in df.columns and df["input_len_target"].nunique(dropna=True) > 1:
+        df = df[df["input_len_target"] == df["input_len_target"].iloc[0]]
     df = df.sort_values("concurrency")
     c = df["concurrency"].astype(float)
     tp, th = df["tpot_ms"].astype(float), df["throughput_tok_s"].astype(float)
@@ -220,7 +226,7 @@ def _draw_serve(ax_tpot, ax_tput, df: pd.DataFrame) -> bool:
     ax_tput.plot(c, th, marker="s", color="#c44")
     ax_tput.set_ylabel("throughput (tok/s)")
     ax_tput.set_title("Serving: throughput vs concurrency", fontsize=9)
-    # 吞吐必须 0 基线：这张图要说明的是「并发不 scale」，放大纵轴会把平线画成断崖
+    # 吞吐必须 0 基线：这张图要说明的是是否随并发 scale，放大纵轴会把平线画成断崖
     if th.notna().any():
         ax_tput.set_ylim(0, float(th.max()) * 1.25)
         for x, y in zip(c, th):
@@ -228,11 +234,14 @@ def _draw_serve(ax_tpot, ax_tput, df: pd.DataFrame) -> bool:
                 ax_tput.annotate(f"{y:.1f}", (x, y), textcoords="offset points",
                                  xytext=(0, 6), ha="center", fontsize=6.5,
                                  color="#c44")
-        spread = (th.max() - th.min()) / th.min() * 100
-        ax_tput.text(0.02, 0.96, f"all points within {spread:.1f}% "
-                                 "-> single-stream server",
-                     transform=ax_tput.transAxes, fontsize=7, va="top",
-                     color="#666")
+        scale = th.max() / max(th.min(), 1e-6)
+        if scale >= 1.3:
+            tag = f"continuous batching ({scale:.1f}x vs min)"
+        else:
+            spread = (th.max() - th.min()) / max(th.min(), 1e-6) * 100
+            tag = f"all points within {spread:.1f}% -> single-stream server"
+        ax_tput.text(0.02, 0.96, tag, transform=ax_tput.transAxes,
+                     fontsize=7, va="top", color="#666")
     for ax in (ax_tpot, ax_tput):
         ax.set_xlabel("concurrent clients")
         ax.set_xscale("log", base=2)

@@ -332,7 +332,13 @@ def build_e2e() -> Optional[str]:
         tputs.append(float(tput) if tput not in (None, FILL) else None)
         rows.append((c, tpot, ttft, tput))
     for idx, (c, tpot, ttft, tput) in enumerate(rows):
-        note = "单请求基线" if idx == 0 else "TTFT 为排队时间"
+        base_tput = tputs[0] if tputs and tputs[0] else None
+        if idx == 0:
+            note = "单请求基线"
+        elif base_tput and tputs[idx] and tputs[idx] >= 1.3 * base_tput:
+            note = f"连续批处理（{tputs[idx] / base_tput:.2f}×）"
+        else:
+            note = "TTFT 为排队时间"
         lines.append(f"| {c} | {fnum(tpot, 2)} | {fnum(ttft, 1)} | {fnum(tput, 2)} | {note} |")
     # 判断服务端是否真的并发：吞吐不随并发增长即为串行
     valid = [t for t in tputs if t]
@@ -342,6 +348,10 @@ def build_e2e() -> Optional[str]:
                      f"（{min(valid):.1f}–{max(valid):.1f} tok/s），说明服务端是**单流串行**"
                      "（`max_num_seqs≈1`，无 continuous batching）。因此本表的并发行测的是"
                      "**排队时间**，不是批处理；TPOT 才是有效数据。")
+    elif len(valid) >= 2:
+        lines.append("")
+        lines.append(f"> ✅ **Continuous Batching 生效**：总吞吐从 {min(valid):.1f} 扩展到 "
+                     f"{max(valid):.1f} tok/s（**{max(valid) / min(valid):.2f}×**）。")
     return "\n".join(lines)
 
 
@@ -437,7 +447,7 @@ def main(argv=None) -> int:
                 print(f"\n=== {path.name} :: {name} ===")
                 print(table)
         elif new != text:
-            path.write_text(new, encoding="utf-8")
+            path.write_bytes(new.encode("utf-8"))
             report.append(f"- `{name}`：已写入 {path.name}")
 
     out = REPO / "results" / "FILL_REPORT.md"
@@ -452,7 +462,7 @@ def main(argv=None) -> int:
              "| C 需外部服务 | vLLM 端到端 A/B 的 TPOT 降幅 | patch 必须注入**加载模型的那个进程**，服务在 WSL 之外 |"]
     if not args.dry_run:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("\n".join(body) + "\n", encoding="utf-8")
+        out.write_bytes(("\n".join(body) + "\n").encode("utf-8"))
         print(f"报告：{out}")
     print("\n".join(report))
     return 0

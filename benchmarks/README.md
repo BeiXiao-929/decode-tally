@@ -35,8 +35,6 @@ python -m benchmarks.plot
 
 ## 基线矩阵（占位，实测回填）
 
-| 模型 | 精度 | batch | 输入长度 | 吞吐 tok/s | TPOT ms | TTFT ms | 显存峰值 GB |
-|---|---|---|---|---|---|---|---|
 | 模型 | 精度 | batch | ctx | TPOT ms | tok/s | TTFT ms | 显存峰值 GB |
 |---|---|---|---|---|---|---|---|
 | Qwen3.5-4B | AWQ-4bit | 1 | ~128 | **16.97** | **58.2** | **72** | 未采（无 Prometheus 拉取） |

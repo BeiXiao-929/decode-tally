@@ -49,7 +49,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

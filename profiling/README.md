@@ -30,6 +30,14 @@ nsys stats --report cuda_gpu_trace --format csv profiling/raw/decode.nsys-rep \
 python -m profiling.nsys_breakdown --stats-csv profiling/raw/kern_sum.csv \
     --trace-csv profiling/raw/gpu_trace.csv
 
+# --- WSL2 替代路径（CUPTI 不上报 kernel 活动时，用 cuda_api_sum 做发射对比）---
+nsys stats --report cuda_api_sum --format csv profiling/raw/decode.nsys-rep \
+    > profiling/raw/api_sum.csv
+python -m profiling.nsys_breakdown --api-csv profiling/raw/api_sum.csv --tokens 128
+# 单请求 vs 连续批处理（或基线 vs 融合）对比：
+python -m profiling.nsys_breakdown --api-csv profiling/raw/single_api.csv \
+    --compare-api profiling/raw/cb_api.csv --base-label single --target-label cb
+
 # --- ncu：定向采集（版本见 cuda_gemm/ncu_collect.sh）---
 bash cuda_gemm/ncu_collect.sh --versions v5_thread_tiling_2d,v8_warp_tiling
 python -m profiling.ncu_analysis --baseline profiling/raw/ncu_v5_thread_tiling_2d.csv \
@@ -37,6 +45,7 @@ python -m profiling.ncu_analysis --baseline profiling/raw/ncu_v5_thread_tiling_2
 
 # --- 没有采集也能验证解析逻辑 ---
 python -m profiling.nsys_breakdown --demo
+python -m profiling.nsys_breakdown --demo-api
 python -m profiling.ncu_analysis --demo
 ```
 
