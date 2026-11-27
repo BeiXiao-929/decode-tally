@@ -380,7 +380,7 @@ def build_synth() -> Optional[str]:
     lines.append(f"> 每 token 省 **{bm - fm:.2f} ms**，端到端降幅 **{100*(1-fm/bm):.1f}%**"
                  f"（{layers} 层合成模型，1.08B 随机权重，fp16 ≈ 2.16 GB，"
                  f"kv_len {pick(f,'kv_len')}，单请求，**eager 模式**）。")
-    lines.append("> **这个降幅不能当端到端收益宣称**：每层省 "
+    lines.append("> 这个降幅不是端到端收益：每层省 "
                  f"{(bm - fm) * 1000 / float(layers):.0f} µs，而三个算子在 B=1 实测只省约 50 µs/层，"
                  "差额来自 baseline 每层多发的 ~19 个 Python op 调度开销。"
                  "vLLM 用 CUDA Graph 已经把这块吃掉了（端到端实测带宽介于本表两行之间），"
