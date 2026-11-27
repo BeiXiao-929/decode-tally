@@ -1,4 +1,4 @@
-# llm-decode-kernels
+# DecodeTally 解码统计：LLM Decode 访存与发射归因
 
 **在单张 RTX 4060 Laptop 8GB 上，把 LLM Decode 阶段的 Norm / RoPE / SwiGLU 融合成单 kernel，
 通过 `torch.library.custom_op` 挂进 vLLM V1 并兼容 CUDA Graph，用 nsys + ncu
