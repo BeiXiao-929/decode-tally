@@ -195,6 +195,8 @@ FFMA 从 8.9% 升到 45.8%——两个 46% 同时出现，说明「load 与计�
 > ⚠️ **并发不 scale**：总吞吐在各并发档位几乎相同（57.1–58.9 tok/s），说明服务端是**单流串行**（`max_num_seqs≈1`，无 continuous batching）。因此本表的并发行测的是**排队时间**，不是批处理；TPOT 才是有效数据。
 <!-- /AUTO:e2e -->
 
+> **数据溯源**：`results/e2e_base/serve_20261127_reconstructed.csv` 由首版 README 已发布数字按 `benchmarks/http_bench.py` 同 schema 回填，**不是原始采集文件**——原始 `serve_*.csv` 未留存。未公开的 p90 / 逐请求延迟写 `__FILL__`，不猜。需要严格审计时在云卡重跑 `make e2e` 覆盖此文件。
+
 > **TPOT 17.0 ms 意味着什么**：4B AWQ 的权重约 2.3 GB，每生成一个 token 要整读一遍，
 > 于是 `2.3 GB ÷ 17.0 ms ≈ 135 GB/s` 有效带宽，是本机峰值 272 GB/s 的 50%。
 > 对照第三章的公式，decode 阶段**确实被带宽卡住**，而不是算力——这就是融合算子
@@ -274,7 +276,7 @@ N=1、三算子合计（数据见 [profiling/attribution_report.md](profiling/at
 - kernel 提交次数：`results/launch_counts.csv`（nsys `cuda_api_sum`，7.4/9.9/2.2 → 1.2/1.6/1.1）
 - 计时原始数据：`results/ops_*.csv`（24 行，含 p10/p90/spread）
 - SGEMM：`results/cuda_gemm_*.csv`（含 `err_max`、`check_mode`、`repeats`）
-- 端到端：`results/e2e_base/serve_*.csv`、`results/synth/synth_*.csv`
+- 端到端：`results/e2e_base/serve_*.csv`（回填版，溯源见 §3）、`results/synth/synth_*.csv`
 
 截图纪律（云卡补齐时适用）：对比图必须同 GPU、同形状、同 warmup、同缩放；缺一项就不算证据。
 

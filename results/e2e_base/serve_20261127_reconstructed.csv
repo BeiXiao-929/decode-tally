@@ -1,0 +1,6 @@
+# gpu=NVIDIA GeForce RTX 4060 Laptop GPU; gpu_mem_gb=8.0; driver=621.01; cuda=12.1; torch=2.4.1; triton=3.0.0; vllm=0.34.0; clock_sm_mhz=__FILL__; clock_mem_mhz=__FILL__; clock_max_sm_mhz=__FILL__; seed=1234; host=local; platform=Linux-6.18.33.2-microsoft-standard-WSL2; collected_at=__FILL__; module=benchmarks.http_bench; arch=sm_89; model=Qwen3.5-4B-AWQ-4bit; endpoint=chat; server=127.0.0.1:8000; source=reconstructed_from_README_AUTO_e2e
+# meta input_lens=[0]; out_lens=128; num_prompts=32; provenance=README.md AUTO:e2e 首版已发布数字按同 schema 回填; caveat=原始 serve_*.csv 未入库；wall_s / completed / failed / tpot_p90_ms / prompt_tokens_actual 未公开，写 __FILL__; eff_bw_gbps=由已发布 TPOT 与 2.3 GB 权重换算，非独立实测
+concurrency,input_len_target,prompt_tokens_actual,out_len,num_prompts,completed,failed,wall_s,throughput_req_s,throughput_tok_s,tpot_ms,tpot_p90_ms,ttft_ms,eff_bw_gbps,scaling_vs_c1
+1,short(~40),__FILL__,128,32,__FILL__,__FILL__,__FILL__,__FILL__,58.23,16.97,__FILL__,72.1,135.5,1.0
+8,short(~40),__FILL__,128,32,__FILL__,__FILL__,__FILL__,__FILL__,58.86,15.89,__FILL__,14784.8,144.7,1.01
+16,short(~40),__FILL__,128,32,__FILL__,__FILL__,__FILL__,__FILL__,57.15,16.90,__FILL__,33469.5,136.1,0.98
