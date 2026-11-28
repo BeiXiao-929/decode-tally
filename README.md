@@ -1,101 +1,26 @@
 # DecodeTally 解码统计：LLM Decode 访存与发射归因
 
-**在单张 RTX 4060 Laptop 8GB 上，把 LLM Decode 阶段的 Norm / RoPE / SwiGLU 融合成单 kernel，
-通过 `torch.library.custom_op` 挂进 vLLM V1 并兼容 CUDA Graph，用 nsys + ncu
-把每一毫秒的收益拆到具体的 kernel 与硬件计数器上。**
+| | |
+|---|---|
+| **这是什么** | 把 Decode 的 Norm / RoPE / SwiGLU 融合成单 kernel 挂进 vLLM，用 nsys + ncu 归因每一毫秒的收益 |
+| **现在到哪一步** | 算子、SGEMM、归因已实测；vLLM 内集成**未验证**（服务在 WSL 外，patch 注入不进） |
+| **最值得看的数字** | decode 实测 **135 GB/s = 峰值 50%**；融合收益里 **84.5% 来自少发 launch** |
+| **怎么复现** | `make smoke`（无 GPU）→ `make repro`（需 GPU，约 5 分钟） |
+
+姊妹仓库：[serve-tally](https://github.com/BeiXiao-929/serve-tally) 测服务层并发与瓶颈迁移；
+[train-tally](https://github.com/BeiXiao-929/train-tally) 算训练侧显存、通信与 MFU。
 
 这份仓库想说清楚三件事：为什么这些算子快、快多少，以及放到生产配置里还剩多少。
 写了几个 Triton kernel 本身不是重点。
 
-| 证据链 | 产物 | 状态 |
-|---|---|---|
-| 理论上界 | Roofline 模型 + 访存账本（[docs/roofline_report.md](docs/roofline_report.md)） | ✅ 拐点 42.7；decode 实测 135 GB/s = 峰值 50% |
-| 硬件直觉 | 8 版渐进式 CUDA SGEMM vs cuBLAS（[cuda_gemm/](cuda_gemm/)） | ✅ V1/V3/V5/V6/V7 已实测，V7 达同轮 cuBLAS **74.7%**；V2/V4/V8 为骨架 |
-| 算子收益 | 3 个融合算子 vs PyTorch 串联（[triton_ops/](triton_ops/)） | ✅ N=1：3.29×/4.71×/1.50× |
-| 能上线 | custom op + patch + 五类 CUDA Graph 失败模式（[vllm_integration/](vllm_integration/)） | ⚠️ 代码就绪但**未在 vLLM 环境验证**：服务在 WSL 外，patch 注入不进 |
-| 能解释 | launch 计数 + 三块分解（[profiling/](profiling/)） | ✅ 发射占 84.5%，偏差 14.6%；ncu `N/A` |
-
-![overview](results/fig_overview.png)
-
-> 四个面板都由 `make plots` 从 `results/*.csv` 直接画出，没有一张是手工整理的：
-> 左上 SGEMM 逐版 GFLOPS（条上第二行是相对 cuBLAS）、右上三个融合算子的加速比随 batch 变化、
-> 下排是服务层 TPOT 与吞吐随并发变化。**图内文字用英文**——matplotlib 默认字体没有中文字形，
-> 写中文会渲染成方框。
-
 ---
 
-## 环境与版本锁定
+## 核心结果
 
-版本漂移会让收益无法归因——Triton 小版本变化就足以吞掉 3% 的差异。
+全部实测在 **RTX 4060 Laptop 8GB / fp16** 上完成，分母见[环境与版本锁定](#环境与版本锁定)；
+协议、逐版推导与正负对照下沉到各子文档。
 
-| 项 | 锁定值 | 说明 |
-|---|---|---|
-| GPU | **RTX 4060 Laptop 8GB**（单卡，sm_89） | 272 GB/s；FP32 约 11.6 TFLOPS @1.89 GHz（由 `common/env.py` 实测采集） |
-| 平台 | WSL2（Ubuntu 22.04） | GPU 经驱动透传；`ncu` 无硬件计数器权限，见「边界」 |
-| 驱动 | `621.01` | WSL2 透传宿主驱动，非独立安装 |
-| CUDA Toolkit | `12.1`（nvcc 12.1.105） | 与 `torch.version.cuda` 同主版本 |
-| PyTorch | `2.4.1+cu121` | `torch.library.custom_op` 的 API 在 2.4 定型 |
-| Triton | `3.0.0` | 与 torch 2.4.1 配套，勿单独升级 |
-| vLLM | 项目锁 `0.6.3.post1`；**实测服务端为 0.34.0** | 本机未装 vLLM（服务在 WSL 外的独立环境），二者不一致，见 §3 |
-| Nsight | Systems `2023.1.2` / Compute `2023.1.1` | 版本偏旧；ncu 在 WSL2 下报 `ERR_NVGPUCTRPERM` |
-| 模型 | 端到端用 **Qwen3.5-4B-AWQ-4bit**；账本用 Qwen2.5-7B 结构参数 | 7B/8B 的 fp16 权重 15–16 GB，8 GB 显存装不下，未做端到端 |
-
-> **本表是实测环境，不是设计文档里的目标环境。** 原设计按 RTX 4090（1008 GB/s、
-> 330 TFLOPS FP16）规划，实际在 4060 Laptop 上完成全部实测——所有数字的分母都是
-> 4060 的规格。两者差 3.7 倍带宽、28 倍算力，混用会让每个百分比都失去意义。
-
-```bash
-pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
-nvcc --version && python -c "import torch;print(torch.__version__, torch.version.cuda)"
-```
-
----
-
-## 一键复现
-
-```bash
-make smoke          # 30 秒自检：环境指纹 + reference 正确性 + 工具链（无 GPU 也能跑）
-make test           # 行尾门禁 + 全部 pytest（预期 22 passed / 2 skipped：
-                    #   无 vLLM → 端到端 skip；Triton 未在 capture 内报错 → 模式 1 skip）
-make lint-eol       # 只跑行尾门禁：仓库里所有 .py/.sh/.md 必须是 LF
-
-# 主链路（需要 GPU）
-make bench-gemm     # 八版 SGEMM + cuBLAS            -> results/cuda_gemm_*.csv
-make bench-ops      # 三算子 vs PyTorch 串联         -> results/ops_*.csv
-make ncu            # ncu 定向采集                   -> profiling/raw/
-make plots          # 全部图                         -> results/fig_*.png
-make fill           # 读 results/*.csv 回填本文件与 triton_ops/README 的表格
-make repro          # gemm + ops + plots + 归因汇总 + 自动回填
-
-# 端到端（需要权重，另起终端）
-export MODEL_PATH=/models/Qwen2.5-7B-Instruct
-vllm serve $MODEL_PATH --dtype float16 --max-model-len 8192 --disable-log-stats
-make bench-serve    # vllm bench serve 路径（要求 vLLM 装在同一环境）
-make e2e            # HTTP 直连压测，不依赖 vLLM CLI —— 服务在别的环境时用这个
-make synth          # 合成 decode 负载，算「每 token 省多少 ms」
-
-# 全流程一条命令（约 5 分钟，见 tools/run_all.sh）
-make run-all
-```
-
-### `tools/`：三个让数字可信的工具
-
-| 工具 | 作用 | 单独做一个工具的原因 |
-|---|---|---|
-| `tools/fill_tables.py` | 读 `results/*.csv`，只替换 README 里「AUTO 标记」之间的表格 | 手抄数字必然出错；脚本只认 CSV 里真实存在的值，缺数据就保持 `__FILL__` |
-| `tools/count_launches.py` | 每个 (算子, 实现) 独立进程跑一遍，供 nsys 数 `cudaLaunchKernel` + `cuLaunchKernel` | 混在一个进程里次数无法归属；且两套 API 必须相加（torch 走 Runtime、Triton 走 Driver） |
-| `tools/run_all.sh` | 环境 → 精度门禁 → 算子 → SGEMM → 出图 → 回填，六步串起来 | 精度不过就中断，避免用错的 kernel 跑出一堆好看但无意义的数 |
-
-`make fill` / `make launch` / `make run-all` 分别对应上面三个。
-
-单模块入口见各目录 README；所有脚本都支持 `--dry-run` 或 `--demo`，
-没有卡/没有权重时不会产生假数据。
-
----
-
-## 核心结果（本机实测；每张表下面写了协议、样本量与不能比的那两行）
-
-### 1. 单算子（RTX 4060 Laptop 8GB / fp16 / warmup 20 / iters 200 / flush L2）
+### 1. 单算子（warmup 20 / iters 200 / flush L2）
 
 B=1（Decode 的真实形状，延迟敏感）：
 
@@ -107,6 +32,9 @@ B=1（Decode 的真实形状，延迟敏感）：
 | swiglu (ffn=18944) | 0.00922 | 0.00614 | 1.50× | 20.6 → 18.5 | 2.2 → 1.1 |
 <!-- /AUTO:ops-b1 -->
 
+> B=1 的收益远高于字节比（rmsnorm 3.29× vs 5/4=1.25）：多出来的部分来自「5 次 launch 变 1 次」。
+> 推导与 launch 计数口径见 [triton_ops/README.md](triton_ops/README.md)。
+
 B=128（同一份代码，进入带宽受限区，收益收窄）：
 
 <!-- AUTO:ops-b128 -->
@@ -117,21 +45,15 @@ B=128（同一份代码，进入带宽受限区，收益收窄）：
 | swiglu (ffn=18944) | 0.09523 | 0.07885 | 1.21× | 254.6 → 184.5 |
 <!-- /AUTO:ops-b128 -->
 
-> 两个必须一起看的现象：
-> **① B=1 的加速比远高于字节比**（rmsnorm 3.29× vs 5/4=1.25）——多出来的部分来自
-> 「5 次 launch 变 1 次」；**② B=128 时 swiglu 的 fused 带宽反而更低**
-> （254.6 → 184.5）——PyTorch elementwise 已向量化到峰值的九成以上，而本仓库的 Triton
-> kernel 是标量 load，只有 68%。收益全部来自字节数，没有效率红利。
+> 收益随 N 收窄但降不到字节比，swiglu 的 fused 带宽反而更低（254.6 → 184.5）——
+> 两条原因（发射仍主导 / 标量 load vs float4）见 [triton_ops/README.md](triton_ops/README.md) 的三条判读。
 >
-> `kernel 数`只给 B=1：WSL2 下 CUPTI 不上报 GPU kernel 事件，但 **API 层是通的**，
-> 所以用 nsys 的 `cuda_api_sum` 数「每次调用发了几次 launch」（Runtime `cudaLaunchKernel`
-> + Driver `cuLaunchKernel`，两套 API 必须相加）。B=128 没有做这个计数——
-> 统计对象是发射次数，与 batch 无关，重复测只是多花时间。
+> `kernel 数`只给 B=1：WSL2 下 CUPTI 不上报 GPU kernel 事件，但 API 层是通的，
+> 所以数的是 nsys `cuda_api_sum` 里的 launch 次数（Runtime + Driver 两套 API 相加）。B=128 不需要重复测。
 
 ### 2. SGEMM（M=N=K=2048，FP32，协议 D：1 s 墙钟预热 + 3 轮取最快，未锁频）
 
-八版按顺序排。「每元素 load」由代码结构决定（不是测的），后三列才是实测值——
-这张表就是 SGEMM 部分的主线，跳步的代价见 [cuda_gemm/README.md](cuda_gemm/README.md)。
+八版按顺序排。「每元素 load」由代码结构决定（不是测的），后三列才是实测值。
 
 <!-- AUTO:gemm -->
 | 版本 | 核心改动 | 每元素 load（全局 / SMEM） | GFLOPS@2048 | 倍数 | 达 cuBLAS |
@@ -150,40 +72,16 @@ B=128（同一份代码，进入带宽受限区，收益收窄）：
 > 数据来自 `results/cuda_gemm_20261127_124611.csv`（M=N=K=2048，同轮）。
 <!-- /AUTO:gemm -->
 
-> **本表不报 `%peak`**：WSL 下 `nvidia-smi` 的时钟字段三次读到 1890 / 2600 / 3105 MHz，
-> 对应峰值 11612 / 15974 / 19077 GFLOPS（差 64%），分母不可信 → 留空比填错好。
-> 需要该列时，在可锁频的机器上用 `--peak-gflops` 显式给定分母。
+> `达 cuBLAS` **只能同轮比较**——V1 的绝对值跨轮浮动 15%、cuBLAS 自己在 5559–7358 之间摆（功耗墙），
+> 拿不同轮的两个数相比会得出相反结论。
 >
-> **「达 cuBLAS」只能同轮比较**：V1 的绝对值跨轮浮动 15%（731–950），cuBLAS 自己也在
-> 5559–7358 之间摆（功耗墙）。拿不同轮的两个数相比会得出相反结论。
-> 逐版同轮比值见 [cuda_gemm/README.md](cuda_gemm/README.md) 的结果表 2。
->
-> **V2 / V4 / V8 是骨架**：三个文件里有 `SKELETON` 标注与 TODO，`__global__` 仍是 V1 逻辑，
-> 所以不参与排序。写它们的位置在链上是有意义的（V2 合并访存、V4 一维 thread tiling），
-> 只是**没有实测数据就不进表**——空格比编造的数字诚实。
-
-**V3 只快 1.35×**：它把 load 的「介质」从 L1 换成 SMEM（2.93→4.12 TB/s），但**次数一次没降**——
-每线程仍算 1 个 C 元素，每个 FFMA 要 2 个 SMEM 操作数，于是每 SM 最多
-`32 bank ÷ 2 = 16 FFMA/cycle`，即峰值的 12.5%。
-
-**V5 快 4.43×**：每元素 SMEM load 从 `2K` 降到 `2K/8`，SMEM 压力从 71% 降到 46%、
-FFMA 从 8.9% 升到 45.8%——两个 46% 同时出现，说明「load 与计算」已被拉平。
-
-**V6 是负结果（−6.3%），V7 是正结果（+12.6% vs V6）**——同一个 float4，符号相反：
-
-- float4 省的是**指令数**不是字节数，而 V5 的 LSU 只用 46%，瓶颈在 FFMA 发射密度 →
-  指令数减半没有对应收益，反而多付了「整块是否越界」的分支开销。
-- float4 的真正价值是**使能 cp.async**：DMA 通道按 32B/128B 工作，只有 16 B 粒度才喂得满。
-  V7 第一版用 4 B 粒度（每 k-tile 发 8 条各搬 4 B）反而慢 5.3%，改成 16 B 才转正。
-
-⇒ **float4 不是独立优化，是 cp.async 的前置条件。**
-
-> 注：V7 比 V5 快 5.5%，与 V7 自身的轮内离散 3.6%（repeats=3）同量级，
-> 所以只能说「没有变差」，不能说「V7 显著优于 V5」。本轮六版来自同一 CSV（同轮），
-> 行间比值可直接比；跨 CSV 的历史轮次仍不可比。
-> 详见 [cuda_gemm/README.md](cuda_gemm/README.md) 的 V6/V7 判读与「数据可用性」一节。
+> 不可比项：`N/A（骨架）` = 这一版还没实现，不是没跑；本表不报 `%peak`（时钟字段三次读到
+> 1890/2600/3105 MHz，分母不可信）。逐版推导与 V6/V7 正负对照见 [cuda_gemm/README.md](cuda_gemm/README.md)。
 
 ### 3. 端到端（Qwen3.5-4B-AWQ-4bit / int4 权重 / 固定短 prompt · out 128 / 单卡 8 GB / vLLM 0.34.0）
+
+4B AWQ 的权重约 2.3 GB，每生成一个 token 要整读一遍：`2.3 GB ÷ 17.0 ms ≈ 135 GB/s`，是本机峰值 272 GB/s 的 50%。
+decode **被带宽卡住而不是算力**——这是「融合只能省发射与冗余字节、省不了 FLOPs」的物理依据。
 
 <!-- AUTO:e2e -->
 | 并发客户端 | TPOT ms | TTFT ms | 总吞吐 tok/s | 说明 |
@@ -195,28 +93,8 @@ FFMA 从 8.9% 升到 45.8%——两个 46% 同时出现，说明「load 与计�
 > ⚠️ **并发不 scale**：总吞吐在各并发档位几乎相同（57.1–58.9 tok/s），说明服务端是**单流串行**（`max_num_seqs≈1`，无 continuous batching）。因此本表的并发行测的是**排队时间**，不是批处理；TPOT 才是有效数据。
 <!-- /AUTO:e2e -->
 
-> **数据溯源**：`results/e2e_base/serve_20261127_reconstructed.csv` 由首版 README 已发布数字按 `benchmarks/http_bench.py` 同 schema 回填，**不是原始采集文件**——原始 `serve_*.csv` 未留存。未公开的 p90 / 逐请求延迟写 `__FILL__`，不猜。需要严格审计时在云卡重跑 `make e2e` 覆盖此文件。
-
-> **TPOT 17.0 ms 意味着什么**：4B AWQ 的权重约 2.3 GB，每生成一个 token 要整读一遍，
-> 于是 `2.3 GB ÷ 17.0 ms ≈ 135 GB/s` 有效带宽，是本机峰值 272 GB/s 的 50%。
-> 对照第三章的公式，decode 阶段**确实被带宽卡住**，而不是算力——这就是融合算子
-> 只能省"发射 + 冗余字节"、省不了 FLOPs 的物理依据。
->
-> **TPOT 不是常数**：out=64 时 15.5 ms，out=128 时 17.0 ms（+9%），因为 attention
-> 每步要读更长的 KV。**跨表比较必须固定 out_len**，否则 9% 的差异会被误当成优化收益。
->
-> **没有「优化后 / 降幅」两列的原因**：端到端 A/B 要求 monkey patch 注入到**加载模型的
-> 那个 Python 进程**。实测该服务是 vLLM 0.34.0、跑在 WSL 之外的独立环境（本机
-> `import vllm` 失败、`ss` 显示 `LISTEN *:8000`），无法注入；而在本机另装 0.34.0 需要
-> torch ≥ 2.8，会摧毁现有 torch 2.4.1 + triton 3.0.0 的已实测环境。
-> 这是**环境边界**，不是漏跑 —— A/B 留待云单卡。
->
-> **没有「kernel 数 前→后」列的原因**：WSL2 下 CUPTI 不上报 kernel 活动 —— ncu 报
-> `ERR_NVGPUCTRPERM`，nsys 的 `cuda_gpu_kern_sum` 直接 `SKIPPED: does not contain
-> CUDA kernel data`（同一堵墙）。留空列会让人以为「跑了但没数」。
->
-> 回填规则：只填 `results/e2e_base/*.csv`，必须注明卡型 / 精度 / 并发 / 输出长度 /
-> 服务端版本。没有数字比错数字好。
+> **源：`results/e2e_base/serve_20261127_reconstructed.csv`——回填，不是原始采集。** 该 CSV 由首版 README 已发布数字按 `benchmarks/http_bench.py` 同 schema 重建，原始文件未留存。
+> 没有「优化后/降幅」「kernel 数」「p90」三列的原因、以及哪些行不可比，见 [docs/data_availability.md](docs/data_availability.md)。
 
 ### 3.1 合成负载的端到端换算（补 A/B 缺口，**不是**真模型结果）
 
@@ -231,17 +109,11 @@ FFMA 从 8.9% 升到 45.8%——两个 46% 同时出现，说明「load 与计�
 > 可迁移的结论是**带宽效率**：同一份 decode 逻辑，换算子后 133 → 182 GB/s。
 <!-- /AUTO:synth -->
 
-> 为什么需要它：真模型的 A/B 要把 monkey patch 注入**加载模型的进程**（见上一节说明，
-> 本机服务在 WSL 之外，注入不进去）。于是用合成负载代替——结构真实（24 层 GQA +
-> pre-norm + SwiGLU + 512 token KV）、尺寸缩小（1.08B，fp16 2.16 GB）、权重随机，
-> 同一份 decode 逻辑只把三个算子换成融合实现，回答"算子提速能翻译成每 token 省多少"。
->
-> 这组数字不能当成 Qwen3.5-4B 的端到端结果。它只说明换算关系和带宽效率，
-> 不对应任何具体模型的 TPOT。
+> 用它替代真模型 A/B 的原因（patch 注入不进加载模型的进程）见 [docs/data_availability.md](docs/data_availability.md)。
 
 ### 4. 归因（三块分解，偏差需 < 15%）
 
-N=1、三算子合计（数据见 [profiling/attribution_report.md](profiling/attribution_report.md) 第 4 节）：
+N=1、三算子合计（推导见 [profiling/attribution_report.md](profiling/attribution_report.md) 第 4 节）：
 
 | 分块 | 数值 µs | 占比 |
 |---|---|---|
@@ -251,113 +123,148 @@ N=1、三算子合计（数据见 [profiling/attribution_report.md](profiling/at
 | 实测总差 | 48.03 | 100% |
 | 与实测偏差 | **14.6%** | 满足 <15% 验收线 |
 
-`t_launch = 2.6 µs` 是**由数据反推**的（rmsnorm 16.38/6.2 = 2.64，swiglu 2.97/1.1 = 2.70），
-不是引用"通常 2–5 µs"的二手数字。残差几乎全来自 rope：它的基线混着 2 次 `index_select`
-与 3 次 `cat`，而 `cat` 是大拷贝 kernel，单次成本远高于普通 elementwise。
+> `t_launch = 2.6 µs` 是由数据**反推**的（rmsnorm 16.38/6.2 = 2.64，swiglu 2.97/1.1 = 2.70），
+> 不是引用「通常 2–5 µs」。残差几乎全来自 rope：它的基线混着 2 次 `index_select` 与 3 次 `cat`，
+> 而 `cat` 是大拷贝 kernel，单次成本远高于普通 elementwise。
+
+---
+
+## 跨仓库口径对照：三个「字节 ÷ 时间」不是一回事
+
+| 仓库 | 算式 | 分母是什么 | 本机典型值 |
+|---|---|---|---|
+| decode-tally（本仓库） | 权重字节 ÷ TPOT | 单请求、单 token 的时间 | 2.3 GB ÷ 17.0 ms ≈ **135 GB/s** |
+| [serve-tally](https://github.com/BeiXiao-929/serve-tally) | tok/s × (权重/B + ctx·KV) | 聚合吞吐折算到每秒 | 待 P1 实测（`eff_bw_gbps`） |
+| [train-tally](https://github.com/BeiXiao-929/train-tally) | 通信字节 ÷ 通信时间 | 单次集合通信的链路时间 | ≈ **11 GB/s**（PCIe，TP 盈亏线） |
+
+三者都是字节除以时间，**分母完全不同**：本仓库是单流单 token，serve 是聚合吞吐，train 是链路有效带宽。
+所以 135 GB/s 与 11 GB/s 不构成「谁快谁慢」，只说明「decode 已用到 HBM 的一半」和「PCIe 只有 HBM 的 4%」。
+**跨仓库引用这三条必须带分母**，否则读者会把它们当成同一个指标。
+
+### 迁移到数据中心卡（A100 / H100）
+
+结论能带走的是原因和验证方法，带不走的是具体倍数——逐条推演见 [docs/portability.md](docs/portability.md)。
 
 ---
 
 ## 证据：已生成的图与缺失的替代材料
 
-有三张图拿不到，原因分别是 CUPTI 计数器权限、nsys 的 kernel 时间线、以及跨环境注入。
-下面写清每张图缺在哪、用什么替代。没有截图的地方，结论由 CSV 支撑。
-
 | 图 | 状态 | 说明 |
 |---|---|---|
-| `results/fig_overview.png` | **已生成** | 四面板：SGEMM GFLOPS（条上标 `达 cuBLAS`）、算子加速比 vs N、TPOT 与吞吐 vs 并发。`make plots` 一键重出 |
-| `results/fig_gemm.png`、`fig_ops.png`、`fig_serve.png` | **已生成** | 上面那张的单图版，供文档单独引用；图内文字用英文是因为 matplotlib 默认字体没有中文字形，中文会渲染成方框 |
-| `docs/img/nsys_before_after.png` | `N/A` | WSL2 的 CUPTI 不上报 kernel 活动（`SKIPPED: does not contain CUDA kernel data`），timeline 上没有 kernel 行可对比 |
-| `docs/img/ncu_sol.png` | `N/A` | `ERR_NVGPUCTRPERM`，无硬件计数器权限 |
-| `docs/img/ncu_bank_conflict.png` | `N/A` | 同上 |
-| `docs/img/graph_capture_log.png` | `N/A` | 服务端 vLLM 在 WSL 之外跑，无法注入 patch，也就没有"我们的算子在 graph 内"的日志 |
+| `results/fig_overview.png` | **已生成** | 四面板：SGEMM GFLOPS、算子加速比 vs N、TPOT 与吞吐 vs 并发；`make plots` 一键重出 |
+| `results/fig_gemm.png`、`fig_ops.png`、`fig_serve.png` | **已生成** | 上面那张的单图版，供文档单独引用 |
+| `docs/img/nsys_before_after.png` | `N/A` | WSL2 的 CUPTI 不上报 kernel 活动（`SKIPPED: does not contain CUDA kernel data`），timeline 上没有 kernel 行 |
+| `docs/img/ncu_sol.png`、`ncu_bank_conflict.png` | `N/A` | `ERR_NVGPUCTRPERM`，无硬件计数器权限 |
+| `docs/img/graph_capture_log.png` | `N/A` | 服务端 vLLM 在 WSL 之外跑，patch 注入不进 |
 
-替代证据（用 CSV 代替截图）：
+![overview](results/fig_overview.png)
 
-- kernel 提交次数：`results/launch_counts.csv`（nsys `cuda_api_sum`，7.4/9.9/2.2 → 1.2/1.6/1.1）
-- 计时原始数据：`results/ops_*.csv`（24 行，含 p10/p90/spread）
-- SGEMM：`results/cuda_gemm_*.csv`（含 `err_max`、`check_mode`、`repeats`）
-- 端到端：`results/e2e_base/serve_*.csv`（回填版，溯源见 §3）、`results/synth/synth_*.csv`
-
-截图纪律（云卡补齐时适用）：对比图必须同 GPU、同形状、同 warmup、同缩放；缺一项就不算证据。
+> 图内文字用英文：matplotlib 默认字体没有中文字形，写中文会渲染成方框；图注用中文，写清回答什么问题、
+> 数据来自哪个 CSV、读图注意什么。每张图都由 `make plots` 从 `results/*.csv` 直出，不缺数据就不手绘。
+>
+> 缺图的替代材料是 CSV：`results/launch_counts.csv`（launch 次数）、`results/ops_*.csv`（含 p10/p90/spread）、
+> `results/cuda_gemm_*.csv`（含 `err_max`、`check_mode`、`repeats`）、`results/e2e_base/serve_*.csv`（回填，溯源见 §3）。
 
 ---
 
-## 边界与反例
+## 边界
 
-**不做什么**
-- 不做多卡推理并行、不做量化算法本身、不做训练框架。这三件都能堆话题，但会把「一条因果链讲透」这件事稀释掉。
-- 不做比 cuBLAS 更快的 SGEMM。V8 的目标是 60%–75%，做到就停。
+**一句话**：收益来自「少发 launch + 少读字节」，不来自算力——batch 一大就收窄，KV 打满时可能趋零；
+本机没有 ncu 计数器，也没有在 vLLM 内验证过集成。
 
-**已知失效边界**
-- 收益随 batch 上升而收窄（N=128 时 2.67×/2.77×/1.21×，比 N=1 的 3.29×/4.71×/1.50× 明显收缩），
-  因为 batch 一大就进入带宽受限区，PyTorch 自己的 elementwise 已接近峰值；KV 打满时可能接近 0。
-  一旦**为负**，唯一合理解释是新增 kernel 的固定开销超过省下的访存，此时应回退到不融合。
-- 小 hidden（<1024）时 Triton 生成的 PTX 不如手写，收益可能为负。
-- 算子**只在 PyTorch 层面对拍验证过**（`pytest triton_ops/test_precision.py`）。
-  面向 vLLM `0.6.3.post1` + Qwen2.5/Llama3 结构写了接入代码，但**没有在 vLLM 内跑过**：
-  服务在 WSL 之外，patch 注入不进去（见 §3 说明）。MLA、滑动窗口未覆盖。
-- RoPE 只支持 rotate-half + `rotary_dim == head_dim`；部分旋转模型需扩展。
+| 想知道 | 去哪 |
+|---|---|
+| 哪些做法会出错、失效边界在哪、什么时候该回退 | [PITFALLS.md](PITFALLS.md) |
+| 搬到 A100 / H100，哪些结论能带走 | [docs/portability.md](docs/portability.md) |
+| 哪一列是实测、哪一列是回填、哪张图缺失 | [docs/data_availability.md](docs/data_availability.md) |
+| 技术报告（可单独发出去） | [docs/technical_report.md](docs/technical_report.md) |
 
-### 迁移到数据中心卡（A100 / H100）：哪些结论能带走
+不做三件事：多卡推理并行、量化算法本身、训练框架。也不做比 cuBLAS 更快的 SGEMM（V8 做到 60%–75% 就停）——
+这三件都能堆话题，但会把「一条因果链讲透」这件事稀释掉。
 
-> 这一节是推演，不是实测，本机只有一张 4060 Laptop。
-> 写它是因为「结论能不能搬到 A100」是个必然会被问到的问题，先把边界写清楚比临场回答好。
+---
 
-| 结论 | 能否带走 | 依据 |
+## 快速开始
+
+三段按硬件需求分开：**自检**（无 GPU）→ **无卡可跑**（只读已有 CSV）→ **需卡**（产生新数字）。
+
+```bash
+# ① 自检：不需要 GPU，30 秒
+make smoke          # 环境指纹 + reference 正确性 + 工具链
+make test           # 行尾门禁 + 全部 pytest（预期 22 passed / 2 skipped）
+make lint-eol       # 只跑行尾门禁
+
+# ② 无卡可跑：只读 results/*.csv，不出新数字
+make plots          # 全部图 -> results/fig_*.png
+make fill           # 回填本文件与 triton_ops/README 的 AUTO 表
+make report         # plots + fill
+
+# ③ 需卡：产生新数字
+make bench-gemm     # 八版 SGEMM + cuBLAS            -> results/cuda_gemm_*.csv
+make bench-ops      # 三算子 vs PyTorch 串联         -> results/ops_*.csv
+make ncu            # ncu 定向采集                   -> profiling/raw/（本机在权限处失败）
+make repro          # gemm + ops + plots + 归因 + 回填（约 5 分钟）
+make run-all        # 全流程一条命令，见 tools/run_all.sh
+
+# ③b 需卡 + 权重 + 已起服务：端到端
+export MODEL_PATH=/models/Qwen2.5-7B-Instruct
+vllm serve $MODEL_PATH --dtype float16 --max-model-len 8192 --disable-log-stats
+make bench-serve    # vllm bench serve 路径（要求 vLLM 装在同一环境）
+make e2e            # HTTP 直连压测，服务在别的环境时用这个
+make synth          # 合成 decode 负载，算「每 token 省多少 ms」
+```
+
+### 环境与版本锁定
+
+版本漂移会让收益无法归因——Triton 小版本变化就足以吞掉 3% 的差异。
+
+| 项 | 锁定值 | 说明 |
 |---|---|---|
-| Decode 是 memory-bound（实测算术强度 1.03，拐点 42.7） | ✅ 只会更成立 | 算术强度由形状（B、hidden、kv_len）决定，与卡无关；A100 80 GB 的带宽/算力比更倾斜（2039 GB/s），拐点更高，离 1 更远 |
-| 「融合省的是字节数 + 发射次数」这条因果链 | ✅ | 这是 PyTorch 串联写法的结构性开销，与硬件无关 |
-| 「少发 launch 占收益 84.5%」 | ✅ 结论；⚠️ 数字会变 | launch 是 Host 侧成本，不随 GPU 变强而变小；但服务端 CPU 更快、单次 launch 更便宜，而且 vLLM 用 CUDA Graph 已经把这部分吃掉 |
-| 3.29× / 4.71× / 1.50× 这些倍数 | ❌ | 分子分母都含 Host 侧发射，换机器后两项同时变化，倍数不可移植 |
-| 「V7 达同轮 cuBLAS 74.7%」 | ❌ | 4060 是 24 SM / 8 GB / 272 GB/s；A100 的 SM 数、SMEM 容量与寄存器配比不同，tiling 最优点随之移动，而且数据中心几乎不用 FP32 GEMM（TF32/BF16） |
-| 「float4 单用为负、必须配 cp.async」 | ⚠️ 方向可信，幅度不可移植 | 这是 sm_89 上「指令数不是瓶颈」的证据；sm_80 起 cp.async 是标配、sm_90 有 TMA，编译器会替你做掉一部分手工取舍 |
-| 测量协议（同轮对比、spread < 5%、`__FILL__` 不猜） | ✅ | 与硬件无关，是这套数据能被信任的唯一原因 |
+| GPU | **RTX 4060 Laptop 8GB**（单卡，sm_89） | 272 GB/s；FP32 约 11.6 TFLOPS @1.89 GHz（`common/env.py` 实测采集） |
+| 平台 | WSL2（Ubuntu 22.04） | GPU 经驱动透传；`ncu` 无硬件计数器权限 |
+| 驱动 | `621.01` | WSL2 透传宿主驱动，非独立安装 |
+| CUDA Toolkit | `12.1`（nvcc 12.1.105） | 与 `torch.version.cuda` 同主版本 |
+| PyTorch | `2.4.1+cu121` | `torch.library.custom_op` 的 API 在 2.4 定型 |
+| Triton | `3.0.0` | 与 torch 2.4.1 配套，勿单独升级 |
+| vLLM | 项目锁 `0.6.3.post1`；**实测服务端 0.34.0** | 本机未装 vLLM（服务在 WSL 外的独立环境），二者不一致 |
+| Nsight | Systems `2023.1.2` / Compute `2023.1.1` | 版本偏旧；ncu 在 WSL2 下报 `ERR_NVGPUCTRPERM` |
+| 模型 | 端到端 **Qwen3.5-4B-AWQ-4bit**；账本用 Qwen2.5-7B 结构参数 | 7B/8B 的 fp16 权重 15–16 GB，8 GB 显存装不下，未做端到端 |
 
-能带走的是原因和验证方法，带不走的是具体倍数。
+> **本表是实测环境，不是设计文档里的目标环境。** 原设计按 RTX 4090（1008 GB/s、330 TFLOPS FP16）规划，
+> 实际在 4060 Laptop 上完成全部实测——所有数字的分母都是 4060 的规格。
+> 两者差 3.7 倍带宽、28 倍算力，混用会让每个百分比都失去意义。
 
-两个具体推论（也就是最常被问的那两个问题）：
+```bash
+pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
+nvcc --version && python -c "import torch;print(torch.__version__, torch.version.cuda)"
+```
 
-1. **A100 上还需要算子融合吗？** 需要，但理由变了。在 vLLM 里 CUDA Graph 已经把 launch 开销消掉，
-   剩下的空间就是**字节数**（本机测到 5%–15%）。所以融合的收益上限从「3 倍」掉到「十几个百分点」——
-   这也是工业界更常做「把几个算子并进一个自定义 kernel、顺手吃掉一次读写」，而不是指望数量级。
-2. **换成手写 CUDA 会怎样？** 本机 V6→V7 已经指了方向：float4 单独上是 −6.3%，配上 cp.async 才 +12.6%。
-   Triton 快在能快速试错，慢在对「用哪条指令搬数据」没有完全的控制权；手写上限更高，代价是每个变体重写一遍。
+### `tools/`：三个让数字可信的工具
 
-**姊妹仓库的同一条边界**：[train-tally](https://github.com/BeiXiao-929/train-tally) 的「TP 盈亏平衡带宽 ≈ 11 GB/s」
-是 PCIe 上的数；账本里 NVLink（300 GB/s）把临界点推到 16 卡，也就是 **A100 + NVLink 上 TP 通常是正收益**。
-两个仓库的口径在这里对得上：**离开链路谈 TP 划算不划算，没有意义。**
+| 工具 | 作用 | 为什么单独做一个工具 |
+|---|---|---|
+| `tools/fill_tables.py` | 读 `results/*.csv`，只替换 README 里 AUTO 标记之间的表格 | 手抄数字必然出错；脚本只认 CSV 里真实存在的值，缺数据就保持 `__FILL__` |
+| `tools/count_launches.py` | 每个 (算子, 实现) 独立进程跑一遍，供 nsys 数 launch | 混在一个进程里次数无法归属；且 Runtime 与 Driver 两套 API 必须相加 |
+| `tools/run_all.sh` | 环境 → 精度门禁 → 算子 → SGEMM → 出图 → 回填，六步串起来 | 精度不过就中断，避免用错的 kernel 跑出一堆好看但无意义的数 |
 
-**前置阻断项：ncu 权限**
-`ncu` 采集需要硬件计数器权限，WSL2 下报 `ERR_NVGPUCTRPERM`（已实测，非预估）。
-三条备选：Linux 双系统（推荐）/ 云单卡按小时 / Windows 原生 ncu。
-不通过就没有硬件计数器证据——所以本仓库改用**间接论证**（`-Xptxas -v` 的寄存器数、
-SMEM 吞吐的物理上限、nsys 的 API 层 launch 计数），`cuda_gemm/ncu_collect.sh` 会探测并直接失败。
-
-**反例（写下来是为了不再踩；标「设计级」的是推演，不是本机实测）**
-1. **设计级 · 只在 eager 下测通就宣布可上线** → CUDA Graph replay 时若 kernel 里读了
-   每次变化的标量（如 `position_ids` 的地址），图里抓到的是第一次的值，B 越大越错。
-   `vllm_integration/test_cuda_graph.py` 按这个失败模式写了用例，但**未在 vLLM 内执行**。
-2. **一次性挂三个算子** → 精度或性能回归时无法定位是哪个算子，必须回退到单算子闭环。
-3. **用 `torch.nn.functional.rms_norm` 当基线** → 它本身就是融合实现，
-   收益会凭空消失，看起来像「我的融合没用」。（本仓库的基线逐条串写：
-   `add` → `pow`/`mean` → `rsqrt` → 两次 `mul`，见 `triton_ops/reference.py`。）
-4. **用文本反推输入长度** → ±3% 抖动，足以吞掉 B=1 场景 5%–15% 的结论。
+`make fill` / `make launch` / `make run-all` 分别对应上面三个。单模块入口见各目录 README；
+所有脚本都支持 `--dry-run` 或 `--demo`，没有卡/没有权重时不会产生假数据。
 
 ---
 
 ## 目录与依赖方向
 
 ```
-llm-decode-kernels/
-├── common/              # 环境指纹、计时、结果落盘（所有层共用，不反向依赖）
+decode-tally/
+├── common/              # 环境指纹、计时、结果落盘（所有层共用）
 ├── cuda_gemm/           # 八版 SGEMM + cuBLAS，独立
 ├── triton_ops/          # 三个融合算子 + 参考实现 + 访存账本
 ├── vllm_integration/    # custom op 注册 + patch + 五类失败模式
-├── benchmarks/          # 基线宽表、服务压测（vLLM CLI 与纯 HTTP 两路）、合成 decode、出图
-├── profiling/           # nsys 拆解、ncu 归因、归因报告模板
-├── tools/               # 回填表格、数 launch 次数、一键跑全流程（不产出测量数据，只做搬运与门禁）
+├── benchmarks/           # 基线宽表、服务压测、合成 decode、出图
+├── profiling/           # nsys 拆解、ncu 归因、归因报告
+├── tools/               # 回填、数 launch、全流程门禁（职责见上表）
 ├── results/             # 只提交 CSV 与 PNG
-└── docs/                # Roofline、集成说明、技术报告
+└── docs/                # Roofline、集成说明、技术报告、数据可用性、可迁移性
 ```
 
 依赖单向：`benchmarks → vllm_integration → triton_ops`；`cuda_gemm` 独立。
@@ -365,21 +272,30 @@ llm-decode-kernels/
 
 ## 文档索引
 
-按「先看结论 → 再看为什么 → 最后看怎么复现」排：
+**读者路径**（先对号入座，再往下点）：
+
+- **想复现** → [快速开始](#快速开始) 的三段命令 + [cuda_gemm/README.md](cuda_gemm/README.md)、[triton_ops/README.md](triton_ops/README.md)
+- **想质疑** → [docs/roofline_report.md](docs/roofline_report.md)（拐点怎么算）+ [docs/data_availability.md](docs/data_availability.md)（哪一列是实测）
+- **想上线** → [vllm_integration/README.md](vllm_integration/README.md)（五类失败模式）+ [docs/vllm_integration.md](docs/vllm_integration.md)（ADR 与回滚）
 
 | 文档 | 讲什么 | 什么时候读 |
 |---|---|---|
 | [`docs/technical_report.md`](docs/technical_report.md) | 8 页技术报告：问题、方法、三张结果表、归因、边界，可直接单独发出去 | 只看一份的话看这个 |
 | [`docs/roofline_report.md`](docs/roofline_report.md) | 拐点 42.7 FLOP/Byte 怎么算的、decode 为什么必然 memory-bound | 想质疑数字时 |
-| [`cuda_gemm/README.md`](cuda_gemm/README.md) | 协议 D、四条判读、V6/V7 正负结果对照、两行数据被剔除的原因 | 关心「为什么 V6 是负的」 |
-| [`triton_ops/README.md`](triton_ops/README.md) | 四档 batch 的形状扫描、访存账本、两种口径的降幅为何不同 | 关心算子本身 |
-| [`vllm_integration/README.md`](vllm_integration/README.md) | 目录说明 + 五类失败模式速查（哪一条由哪个测试覆盖） | 关心「能不能上线」 |
-| [`docs/vllm_integration.md`](docs/vllm_integration.md) | 集成 ADR：为什么不改上游、挂载三步、回滚与升级检查清单 | 关心工程取舍 |
+| [`docs/data_availability.md`](docs/data_availability.md) | 哪一列是实测、哪一列是回填、为什么缺那几列、哪些行不可比 | 想审计数据时 |
+| [`docs/portability.md`](docs/portability.md) | 搬到 A100/H100 哪些结论能带走、哪些倍数不能 | 关心迁移时 |
+| [`PITFALLS.md`](PITFALLS.md) | 反例、失效边界、什么时候该回退 | 准备动手前 |
+| [`cuda_gemm/README.md`](cuda_gemm/README.md) | 协议 D、四条判读、V6/V7 正负对照、剔除的两行 | 关心「为什么 V6 是负的」 |
+| [`triton_ops/README.md`](triton_ops/README.md) | 四档 batch 扫描、访存账本两个口径、三条判读 | 关心算子本身 |
+| [`vllm_integration/README.md`](vllm_integration/README.md) | 目录说明 + 五类失败模式速查 | 关心「能不能上线」 |
+| [`docs/vllm_integration.md`](docs/vllm_integration.md) | 集成 ADR：为什么不改上游、挂载三步、回滚检查清单 | 关心工程取舍 |
 | [`profiling/README.md`](profiling/README.md) + [`attribution_report.md`](profiling/attribution_report.md) | launch 计数怎么数的、三块分解怎么闭合到 14.6% | 关心收益归因 |
-| [`benchmarks/README.md`](benchmarks/README.md) | 基线宽表、HTTP 压测、合成 decode 三个入口，以及每张图怎么读 | 想重跑端到端 |
+| [`benchmarks/README.md`](benchmarks/README.md) | 基线宽表、HTTP 压测、合成 decode 三个入口 | 想重跑端到端 |
 
-> 三个约定贯穿全部文档：**没实测的数字写 `N/A` 并给原因**；**跨轮的数字不许直接比**
-> （所以每张表只放同一轮的行，混轮的行不进表）；**同一张表只在一处自动生成**（`make fill`），其余地方只引用。
+> 三个约定贯穿全部文档：**没实测的数字写 `N/A` 并给原因**；**跨轮的数字不许直接比**；
+> **同一张表只在一处自动生成**（`make fill`），其余地方只引用。
+> 回填不等于实测——`make fill` 只搬运 `results/*.csv` 里已有的值，AUTO 块旁标注了该 CSV
+> 是「实测采集」还是「按已发布数字重建」（目前只有 §3 端到端表属于后者）。
 
 ---
 
