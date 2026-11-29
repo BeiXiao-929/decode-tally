@@ -1,0 +1,24 @@
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 行尾门禁
+        run: python tools/lint_eol.py
+
+      - name: 语法检查
+        # CUDA 与 Triton 用例需要 GPU 或 triton 运行时，不在 CI 范围；
+        # 这里只挡住「提交了有语法错的 py」这类问题
+        run: python -m compileall -q common cuda_gemm triton_ops vllm_integration benchmarks profiling tools
