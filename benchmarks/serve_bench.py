@@ -1,39 +1,5 @@
-"""benchmarks/serve_bench.py —— 服务层压测（走 vLLM 官方 bench serve）。
-
-文件职责
---------
-1. 用 `vllm bench serve` 打真实 HTTP 服务，采集吞吐 / TPOT / TTFT / 显存
-2. 支持并发扫描、chunked prefill 开关、prefix caching 命中率三组变量
-3. 结果统一落 CSV，并与 baseline_matrix 的口径对齐（同 out_len、同并发定义）
-
-为什么用官方 bench 而不是自己写 asyncio 客户端
----------------------------------------------
-官方脚本已经处理了并发控制、流式解析、warmup 与指标口径；
-自己写一个只会在「TPOT 怎么算」这种细节上与别人的数字对不上，
-一旦被追问「你的 TPOT 是怎么算的」就说不清。
-
-服务需要**单独起进程**：
-    vllm serve $MODEL_PATH --dtype float16 --max-model-len 8192 \
-        --disable-log-stats [--enforce-eager]
-本脚本只负责压，不负责起服务（起服务的方式要写进 README，才能复现）。
-
-用法
-----
-    python -m benchmarks.serve_bench --host 127.0.0.1 --port 8000 \
-        --model Qwen2.5-7B-Instruct --concurrency 1,8,32 --num-prompts 64
-
-TODO
-----
-[ ] 增加 KV 打满实验（逐步提并发到 OOM，记录拒绝率）
-[ ] 增加「挂载前后同配置」的自动 A/B（当前靠人工切 patch 后重跑）
-[ ] 解析 vLLM 的 Prometheus 指标拿显存峰值（当前读 result json 的字段）
-
-验收标准
---------
-- 每个并发档位产出一行，含 completed/failed 请求数；failed > 0 必须显式记录
-- 无 vllm CLI 时打印手工命令并 exit 0
-- 同一配置两次运行 TPOT 偏差 < 5%（否则说明服务端有 prefix cache 命中差异）
-"""
+"""服务层压测，走 vllm bench serve 打真实 HTTP。
+算力口径与本地 kernel 测的不能混着比"""
 from __future__ import annotations
 
 import argparse

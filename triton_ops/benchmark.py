@@ -1,38 +1,4 @@
-"""triton_ops/benchmark.py —— 三个融合算子 vs PyTorch 串联的性能对比。
-
-文件职责
---------
-1. 形状扫描：N（token 数）取 1/8/32/128，H 取 4096，FFN 取 11008/18944
-   ——M 取 1 是 Decode 的真实场景，也是收益最大的点，必须有这一行
-2. 每种实现测三件事：耗时中位数、**有效带宽**（= 账本字节 / 耗时，用来判断
-   离 1.0 TB/s 还有多远）、kernel 数（用 chrome trace 数，与 nsys 口径对齐）
-3. 输出 CSV：op,N,H,impl,median_ms,p10_ms,p90_ms,gbps,bytes_mb,kernel_count,speedup
-
-为什么必须报有效带宽而不是只报加速比
-------------------------------------
-加速比 1.3 倍既可能是「我省了访存」，也可能是「基线写得慢」。把账本字节数
-除以耗时得到 GB/s，再与 4090 的 ~1000 GB/s 对照，才能说明赚的是物理带宽，
-而不是实现技巧。这也是 docs/roofline_report.md 与本章数据对账的接口。
-
-用法
-----
-    python -m triton_ops.benchmark                 # 全量
-    python -m triton_ops.benchmark --ops rmsnorm   # 只测一个算子
-    python -m triton_ops.benchmark --quick         # 少形状、少轮次（冒烟）
-
-TODO
-----
-[ ] 增加 --compile-mode=max-autotune 对照，量化 autotune 后收益（Triton 3.0 特性）
-[ ] 增加 CUDA Graph 包裹后的计时（当前是 eager；图模式下的收益在 vllm_integration 验证）
-[ ] 把 kernel 数改成从 nsys 读取（chrome trace 会把 memcpy 也算进来，需过滤）
-[ ] 支持 --device-index 多卡选择（当前固定 device 0）
-
-验收标准
---------
-- 无 CUDA 时打印 SKIP 并 exit 0（不产生假数据）
-- CSV 中每个 (op, N, H) 都有 baseline 与 fused 两行，speedup 只出现在 fused 行
-- 有效带宽不超过同卡理论带宽的 105%（超过说明账本口径写错了，要回查）
-"""
+"""三个融合算子 vs 串联基线。M=1 那行是 Decode 真实场景，别删。"""
 from __future__ import annotations
 
 import argparse
@@ -63,13 +29,8 @@ CPU_CATS = {"cpu_op", "python_function", "user_annotation", "cuda_runtime",
 
 
 def count_kernels(fn) -> Optional[int]:
-    """用 chrome trace 数 kernel 数；拿不到就返回 None（写 __FILL__，不写 0）。
-
-    两个坑：
-    1. 不同 torch 版本导出的 `cat` 字段不一致（"kernel" / "Kernel" / 空）。
-       先按白名单匹配，全不中时退化为「非 CPU 侧事件」，避免把 0 当成结论。
-    2. 必须同时开 CPU + CUDA activity，否则退化路径无从区分 CPU/GPU 事件。
-    """
+    """数 kernel 数；拿不到返回 None（写 __FILL__ 不写 0）。
+    cat 字段各版本不一致（kernel/Kernel/空），必须同时开 CPU+CUDA activity"""
     try:
         from torch.profiler import ProfilerActivity, profile
 

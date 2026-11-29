@@ -1,29 +1,4 @@
-"""common/io.py —— 结果落盘。
-
-文件职责
---------
-把「环境指纹 + 数据行」写成一份可被 pandas 直接读、也能被人眼直接看的 CSV：
-前若干行是 `# key=value` 注释头，之后是标准 CSV 正文。
-pandas 用 `comment="#"` 即可跳过头部。
-
-约定
-----
-- 文件名带时间戳，禁止覆盖历史（收益曲线需要多版本并存）
-- 无法测量的指标写 "__FILL__"，不写 0、不写估算值、不写 NaN——
-  让 `grep __FILL__ results/` 能直接列出所有待回填项
-- 所有行共享同一 fieldnames（取首行键并集，缺失键补 __FILL__）
-
-TODO
-----
-[ ] 增加 --append 模式，把多次运行合并成一张长表（配合 README 的收益曲线）
-[ ] 增加 parquet 输出选项（CSV 在 10 万行以上时读得慢）
-
-验收标准
---------
-- write_csv 生成的文件 `pd.read_csv(path, comment="#")` 一次成功
-- 前 3 行内必能找到包含 "gpu=" 与 "seed=" 的注释行
-- 空 rows 调用不报错，生成只含头部的文件
-"""
+"""结果落盘：环境指纹 + 数据行写成 CSV，pandas 能读，人眼也能看。"""
 from __future__ import annotations
 
 import csv

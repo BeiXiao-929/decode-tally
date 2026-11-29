@@ -1,29 +1,4 @@
-"""tools/lint_eol.py —— 行尾门禁：仓库内文本文件必须是 LF。
-
-为什么需要它
-------------
-仓库里有 `Makefile` 和 `.sh`。Windows 上的编辑器（含 Python 的 `Path.write_text()`）
-会默认把 `\\n` 写成 `\\r\\n`，而 **bash 与 make 都不接受 CRLF**：
-
-    $ bash script.sh
-    script.sh: line 4: set: pipefail: invalid option name
-    $ make
-    Makefile:77: *** missing separator.  Stop.
-
-这两条报错都离真正原因（行尾）很远，靠猜要花很久。所以加一道一秒能跑完的门禁，
-直接把"哪个文件带了 CRLF"点名出来。
-
-用法
-----
-    python -m tools.lint_eol          # 有 CRLF 则退出码 1
-    python -m tools.lint_eol --all    # 连二进制也扫（默认按扩展名白名单）
-
-验收标准
---------
-- 全 LF 时打印 `EOL: OK (all LF)` 并返回 0
-- 有 CRLF 时逐个打印文件路径并返回 1
-- 不扫 `.venv/`、`.git/`、`__pycache__/`、`build/` 等第三方或产物目录
-"""
+"""行尾门禁：全仓文本必须 LF。Windows 上的 write_text 会偷偷写 CRLF。"""
 from __future__ import annotations
 
 import argparse

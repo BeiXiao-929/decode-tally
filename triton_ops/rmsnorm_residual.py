@@ -1,42 +1,9 @@
-"""triton_ops/rmsnorm_residual.py —— Fused Residual Add + RMSNorm。
-
-文件职责
---------
-一个 kernel 完成 `s = x + residual; y = s * rsqrt(mean(s^2)+eps) * w`，
-并把 `s` 写回（下一层残差连接要用）。对应 vLLM 里
-`RMSNorm.forward(x, residual)` 的融合路径。
-
-接口契约（三个算子统一，见 docs/technical_report.md 4.4）
---------------------------------------------------------
-    fused_add_rmsnorm(x, residual, weight, eps) -> (y, new_residual)
-    x, residual: [N, H] 连续，同 dtype（fp16/bf16/fp32）
-    weight:      [H]
-    返回：y 与 new_residual 都是新张量（不原地改入参）
-
-为什么归约要两级
-----------------
-直接 `tl.sum` 对整行归约，Triton 会在 block 内做 warp shuffle + SMEM 归约，
-本质已是两级；不要自己写 atomic 到全局，那会把访存受限的 kernel 变成同步受限。
-
-TODO
-----
-[ ] 向量化：以 float4 为单位载入（H 不被 4 整除时走尾部标量），降低 LSU 指令数
-[ ] autotune：对 H=2048/3584/4096/5120 建立配置缓存，并在 capture 前预热所有分支
-[ ] 支持 3D 输入 [B, S, H]（当前只接受 2D，调用方自行 view）
-[ ] H > 65536 时改为多 program 协作归约（当前 BLOCK 上限受 SMEM 限制）
-[ ] 统计 ncu 的 dram bytes，与 reference.bytes_add_rmsnorm 的理论值对账
-
-验收标准
---------
-- rtol 1e-2 / atol 1e-3 内与 reference.ref_add_rmsnorm 对齐（fp16）
-- 相对 baseline_add_rmsnorm，kernel 数从 4–5 降到 1（nsys 可数）
-- 访存字节数下降接近理论值 20%（严格口径）且不低于 15%，差额需在报告解释
-"""
+"""Fused residual add + RMSNorm，一个 kernel 替掉 4–5 个 launch。"""
 from __future__ import annotations
 
 import torch
 
-try:  # triton 缺失时模块仍需可导入（smoke 目标依赖这一点）
+try:  # triton 缺失也要能 import，smoke 依赖这条
     import triton
     import triton.language as tl
 
@@ -91,7 +58,6 @@ def _torch_fallback(x, residual, weight, eps):
 
 def fused_add_rmsnorm(x: torch.Tensor, residual: torch.Tensor,
                       weight: torch.Tensor, eps: float = 1e-6):
-    """返回 (y, new_residual)。CUDA + triton 时走融合 kernel。"""
     if x.dim() != 2:
         raise ValueError(f"期望 [N, H] 二维输入，实际 {tuple(x.shape)}")
     if x.shape != residual.shape:
@@ -108,6 +74,7 @@ def fused_add_rmsnorm(x: torch.Tensor, residual: torch.Tensor,
 
     y = torch.empty_like(x)
     new_residual = torch.empty_like(residual)
+    # BLOCK 受 SMEM 限制，H > 64K 得改多 program 协作归约
     BLOCK = triton.next_power_of_2(H)
     num_warps = 8 if BLOCK >= 4096 else (4 if BLOCK >= 1024 else 1)
 
@@ -120,7 +87,6 @@ def fused_add_rmsnorm(x: torch.Tensor, residual: torch.Tensor,
 
 
 def implementation() -> str:
-    """测试用：返回当前环境实际会走哪条路径。"""
     return "triton" if HAS_TRITON else "torch_fallback"
 
 

@@ -1,28 +1,4 @@
-"""benchmarks/synth_decode.py —— 合成 decode 负载，测「换算子」对每 token 时间的端到端影响。
-
-为什么需要它
-------------
-真模型的端到端 A/B 需要把 monkey patch 注入**加载模型的进程**。本机实测该服务是
-vLLM 0.34.0、跑在 WSL 之外（本机 `import vllm` 失败），无法注入；而在本机另装
-0.34.0 要 torch ≥ 2.8，会摧毁已实测的 torch 2.4.1 + triton 3.0.0 环境。
-
-于是改用**合成负载**：结构真实（24 层 / GQA / pre-norm / SwiGLU / 512 token KV）、
-尺寸缩小（1.08B，fp16 约 2.2 GB，8 GB 卡可跑）、权重随机。同一份 decode 逻辑跑两遍，
-只有三个算子换成融合实现。得到的是「每 token 省多少毫秒」的换算关系。
-
-边界（必须写在报告里，否则是造假）
-----------------------------------
-- **不是 Qwen3.5-4B 的端到端结果**：尺寸、权重、tokenizer 都不同，绝对值不可对标。
-- 不含 lm_head（省掉 300M 参数的 GEMV），也不含采样与调度开销 → 实测 TPOT 会偏乐观。
-- 单请求、无 continuous batching，KV 长度固定为 --kv-len。
-- 有效带宽 = 每步字节 / 实测时间，用来和硬件峰值对照，这才是可迁移的部分。
-
-用法
-----
-    python -m benchmarks.synth_decode --layers 24 --hidden 2048 --kv-len 512 --steps 64
-    # 扫描 batch 观察 decode 从带宽受限向计算受限的迁移拐点：
-    python -m benchmarks.synth_decode --batches 1,2,4,8,16,32 --kv-len 512 --steps 32
-"""
+"""合成 decode 负载，换算子对每 token 时间的端到端影响。"""
 from __future__ import annotations
 
 import argparse

@@ -1,29 +1,4 @@
-// =============================================================================
-// gemm_harness.h —— SGEMM 统一测量夹具
-//
-// 文件职责
-// --------
-// 1. 提供唯一的计时/校验入口 run_benchmark()，八个版本共用，保证横向可比：
-//    warmup 20 轮 -> 每轮 CUDA Event 打点 -> 100 轮取中位数 -> 前后 synchronize
-// 2. 提供 CPU double 参考实现 cpu_gemm_ref()，三级校验策略：
-//    M*N*K <= 2e8   → full   ：全量校验（512^3 约 0.3 s）
-//    M*N*K >  2e8   → sampled：只校验前 32 行（4096^3 约 5 s，够发现寻址/边界错误）
-//    --no-check     → none   ：不校验
-//    注意：阈值用 long long 计算。int32 下 2048^3、4096^3 都恰好溢出成 0，
-//    会让大尺寸误判为"小矩阵"从而跑几小时 CPU 参考解（已实测踩到）。
-// 3. 统一输出一行 `RESULT {json}`，由 benchmark.py 解析；人肉跑也能直接看懂
-//
-// TODO
-// ----
-// [ ] 增加 --flush-l2 开关（评价访存受限版本时需要，大 GEMM 默认可关）
-// [ ] 增加 cuBLASLt 的 epilogue/启发式对照（当前只对照 cublasSgemm）
-//
-// 验收标准
-// --------
-// - 任何版本编出来的可执行文件，在 M=N=K=512 下 RESULT 行 error_max < 1e-3
-// - 同一可执行文件连跑两次，gflops 相对偏差 < 3%（锁频后）
-// - 参数非法（如 M<=0）时 exit 2 并打印用法，不允许静默返回 0
-// =============================================================================
+// SGEMM 统一夹具，八版共用，改这里等于改所有版本的横比口径
 #pragma once
 
 #include <cuda_runtime.h>
@@ -54,12 +29,12 @@ struct GemmOptions {
     int K = 512;
     int warmup = 20;
     int iters = 100;
-    double warmup_ms = 1000.0;  // 时间基预热下限，见 run_benchmark 内注释
+    double warmup_ms = 1000.0;
     bool check = true;
 };
 
-// CPU 参考：double 累加，避免把参考实现的舍入误差算到 kernel 头上。
-// rows 表示只算前 rows 行（采样校验用）；全量校验时传 M。
+// double 累加，别把参考解的舍入误差算到 kernel 头上
+// rows 是采样行数，全量校验时传 M
 inline void cpu_gemm_ref(const float* A, const float* B, float* C,
                          int rows, int N, int K) {
     for (int i = 0; i < rows; ++i) {
@@ -126,7 +101,7 @@ inline int run_benchmark(const char* version, const GemmOptions& o, Launch launc
     const size_t bytes = (nA + nB + nC) * sizeof(float);
 
     std::vector<float> hA(nA), hB(nB), hC(nC, 0.0f);
-    std::mt19937 rng(1234);  // 固定种子：对拍与跨版本比较都要同一输入
+    std::mt19937 rng(1234);  // 固定种子，对拍和跨版本比较都要同一输入
     std::uniform_real_distribution<float> dist(-0.5f, 0.5f);
     for (auto& v : hA) v = dist(rng);
     for (auto& v : hB) v = dist(rng);
@@ -139,15 +114,13 @@ inline int run_benchmark(const char* version, const GemmOptions& o, Launch launc
     CUDA_CHECK(cudaMemcpy(dB, hB.data(), nB * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemset(dC, 0, nC * sizeof(float)));
 
-    // 预热：次数 + 墙钟双门槛。
-    // 固定 20 次迭代在 512^3 上只有 ~8 ms、4096^3 上是 ~3.2 s，两者进入计时时的
-    // GPU 时钟状态完全不同（笔记本 GPU 的 boost 是随负载爬坡的），实测会让 512^3
-    // 系统性低估约 30%。按墙钟预热把各尺寸拉到同一时钟状态，代价是每个 case 多 1 s。
+    // 预热按次数 + 墙钟双门槛。固定 20 次在 512³ 只有 8 ms、4096³ 是 3.2 s，
+    // 两者进计时时的 boost 状态不同，实测 512³ 被低估约 30%
     const auto t_warm0 = std::chrono::steady_clock::now();
     int w = 0;
     do {
         launch(dA, dB, dC, o.M, o.N, o.K);
-        CUDA_CHECK(cudaDeviceSynchronize());  // 预热阶段同步，保证墙钟反映真实进度
+        CUDA_CHECK(cudaDeviceSynchronize());  // 预热期同步，墙钟才反映真实进度
         ++w;
     } while (w < o.warmup ||
              std::chrono::duration<double, std::milli>(
@@ -182,11 +155,11 @@ inline int run_benchmark(const char* version, const GemmOptions& o, Launch launc
 
     double error_max = -1.0;
     int error_cnt = -1;
-    // 三级校验。关键：用 long long 算 M*N*K —— int32 下 2048^3 = 2^33、4096^3 = 2^36
-    // 都恰好溢出为 0，会让"大矩阵"通过"小矩阵"的阈值判断，进而跑几小时 CPU 参考解。
+    // 必须 long long：2048³ = 2^33、4096³ = 2^36 在 int32 下正好溢出成 0，
+    // 大矩阵会被判成小矩阵，然后跑几小时 CPU 参考解（踩过）
     const long long mnk = static_cast<long long>(o.M) * o.N * o.K;
     const long long kFullCheckMax = 200000000LL;  // 2e8 次乘加，CPU double 约 0.3 s
-    const int kSampledRows = 32;                  // 采样校验行数，4096^3 约 5 s
+    const int kSampledRows = 32;                  // 4096³ 采样 32 行约 5 s
     const char* check_mode = "none";
     int check_rows = 0;
     if (o.check) {
@@ -219,7 +192,7 @@ inline int run_benchmark(const char* version, const GemmOptions& o, Launch launc
 
     const double flops = 2.0 * o.M * o.N * o.K;
     const double gflops = flops / (median * 1e-3) / 1e9;
-    const double gbytes = bytes / (median * 1e-3) / 1e9;  // 理论上界，用于 Roofline 点
+    const double gbytes = bytes / (median * 1e-3) / 1e9;  // 理论上界，Roofline 点用
 
     std::printf(
         "RESULT {\"version\": \"%s\", \"M\": %d, \"N\": %d, \"K\": %d, "

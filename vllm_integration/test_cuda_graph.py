@@ -1,45 +1,10 @@
-"""vllm_integration/test_cuda_graph.py —— CUDA Graph 兼容性的五类失败模式。
+"""CUDA Graph 五类失败模式的最小对照：坏写法必错，好写法必对。
+1 首次调用触发 JIT / 2 动态 shape 重编译 / 3 图内 .item() 同步
+4 图内分配固化指针 / 5 输出未写回调用方缓冲
 
-文件职责
---------
-把设计文档 5.3 节的五类失败模式各写成一个**可复现的最小对照实验**：
-每种模式都给出「坏写法（必然出错）」与「好写法（必须正确）」两段，
-断言坏写法出错、好写法正确。这样做的价值在于：以后在 vLLM 里遇到
-capture 报错，可以按编号直接比对现象，而不是从头猜。
-
-    模式 1  首次调用触发 JIT 编译      -> capture 阶段报错/卡住
-    模式 2  动态 shape 重编译          -> 捕获成功但 replay 结果错乱
-    模式 3  隐式主机同步（.item()）    -> operation not permitted during capture
-    模式 4  图内分配/指针固化           -> replay 读到旧地址，结果与输入无关
-    模式 5  输出未写回调用方缓冲        -> 数值正确但下一步读到旧值
-
-运行方式
---------
-    pytest vllm_integration/test_cuda_graph.py -q
-    python -m vllm_integration.test_cuda_graph          # 跑全部并打印汇总表
-    python -m vllm_integration.test_cuda_graph --mode 3 # 单跑某一类（便于隔离）
-    python -m vllm_integration.test_cuda_graph --bad-only 3   # 只跑第 3 类的坏写法
-
-注意（已踩到的坑，修法见 _expect_bad_fails）
-------------------------------------------------
-「坏写法」会在 capture 中途抛异常，PyTorch 的 CUDACachingAllocator 里
-`captures_underway` 计数会停在非零，**同进程后续所有 `torch.cuda.graph()` 都会在
-`empty_cache()` 处崩**：`captures_underway.empty() INTERNAL ASSERT FAILED`。
-报错点在模式 4/5，根因却在模式 1/3 的 try/except 里——极具误导性。
-所以坏写法一律在子进程跑（`--bad-only N`），主进程只判断"有没有按预期失败"。
-
-TODO
-----
-[x] 坏写法 subprocess 隔离（`--bad-only N`）——已实现，见 _expect_bad_fails
-[ ] 补充「Triton autotune 在 capture 内首次触发」的变体（比 JIT 更常见）
-[ ] 增加 vLLM 真实场景复现：Runner 的 capture 阶段日志与这五类的对应关系表
-
-验收标准
---------
-- 无 CUDA 时全部 skip，不 error
-- 每个模式的好写法必须产出与 eager 逐位一致（allclose 1e-6）的结果
-- 每个模式的坏写法必须触发断言中描述的现象，否则 skip 并打印原因（版本差异）
-"""
+坑：坏写法在 capture 中途抛异常后，captures_underway 会停在非零
+同进程后续所有 torch.cuda.graph() 都在 empty_cache 崩（INTERNAL ASSERT FAILED）
+报错点常落在模式 4/5，根因在 1/3 —— 所以坏写法一律子进程跑"""
 from __future__ import annotations
 
 import argparse

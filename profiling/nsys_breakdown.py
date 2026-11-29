@@ -1,60 +1,6 @@
-"""profiling/nsys_breakdown.py —— nsys 时间轴拆解（回答「哪里慢」）。
-
-文件职责
---------
-把 `nsys stats` 的 CSV 变成一张按类别聚合的拆解表，类别固定为：
-    norm / rope / swiglu / elementwise / gemm / attention / nccl / memcpy / other
-
-输出五件事（对应设计文档 6.1 的 timeline 拆解口径）：
-    1. 每类 kernel 的发射次数与总时长占比
-    2. 单 kernel 平均时长（融合后**上升是正常的**，要看占比而不是均值）
-    3. Elementwise 类总耗时占比（预期下降 20% 以上）
-    4. GPU 空闲率（需要 cuda_gpu_trace，给不出就写 __FILL__）
-    5. 热点 kernel Top-20
-
-为什么不直接看 nsys GUI
------------------------
-GUI 适合定位单点，不适合做「前后两次采集的对比表」。归因报告要的是
-可复现的数字，所以必须落成 CSV + Markdown，且两次采集用同一套分类规则。
-
-用法
-----
-    # 1) 采集（示例，vLLM 场景用 cudaProfilerApi 限定范围，避免抓到整个加载过程）
-    nsys profile -o profiling/raw/decode -t cuda,nvtx --capture-range=cudaProfilerApi \
-        python -m benchmarks.baseline_matrix --model $MODEL_PATH --batches 1
-    # 2) 统计
-    nsys stats --report cuda_gpu_kern_sum --format csv profiling/raw/decode.nsys-rep \
-        > profiling/raw/kern_sum.csv
-    nsys stats --report cuda_gpu_trace --format csv profiling/raw/decode.nsys-rep \
-        > profiling/raw/gpu_trace.csv
-    # 3) 拆解（GPU kernel 报告可用时）
-    python -m profiling.nsys_breakdown --stats-csv profiling/raw/kern_sum.csv \
-        --trace-csv profiling/raw/gpu_trace.csv
-    # 4) WSL2 替代路径：CUPTI 不报 kernel 活动时，用 cuda_api_sum 统计发射次数与耗时
-    nsys stats --report cuda_api_sum --format csv profiling/raw/decode.nsys-rep \
-        > profiling/raw/api_sum.csv
-    python -m profiling.nsys_breakdown --api-csv profiling/raw/api_sum.csv --tokens 128
-    # 5) 单请求 vs 连续批处理（或基线 vs 融合）并排对比
-    python -m profiling.nsys_breakdown --stats-csv single_kern.csv --compare-stats cb_kern.csv
-    python -m profiling.nsys_breakdown --api-csv single_api.csv --compare-api cb_api.csv
-    # 6) 没有采集也能验证解析逻辑
-    python -m profiling.nsys_breakdown --demo
-    python -m profiling.nsys_breakdown --demo-api
-
-TODO
-----
-[ ] 支持 NVTX range 过滤（只统计 decode 段，排除 prefill 与加载）
-[ ] 从 cuda_gpu_trace 计算「CPU 发射间隔」的分布（当前只算空闲率）
-[x] 支持多次采集的批量对比（--compare-stats / --compare-api 出 delta 表）
-[x] 支持 WSL2 替代路径 cuda_api_sum 解析（--api-csv，汇总 Runtime + Driver launch）
-[ ] 自动识别 decode forward 边界（按 attention kernel 的出现周期切窗）
-
-验收标准
---------
-- --demo 与 --demo-api 无需任何文件即可跑通，输出类别占比合计 100%±0.1
-- 真实 CSV 的列名变化（nsys 版本差异）不导致崩溃，缺列时降级并告警
-- 输出的 Markdown 表可直接粘进 profiling/attribution_report.md
-"""
+"""nsys 时间轴拆解：按 9 类聚合，输出可对比的 CSV+Markdown。
+采集口径：cudaProfilerApi 限定 decode 段，别把加载过程抓进来
+WSL2 下 CUPTI 不报 kernel 时走 --api-csv，用 cuda_api_sum 统计发射"""
 from __future__ import annotations
 
 import argparse

@@ -1,40 +1,4 @@
-"""benchmarks/baseline_matrix.py —— 基线宽表（模型 × 精度 × batch × 输入长度）。
-
-文件职责
---------
-产出「唯一参照表」：后续任何优化的收益，都必须回到这张表上算差值。
-每一行是一个 (模型, 精度, batch, 输入长度) 组合，记录：
-    吞吐 tokens/s、TPOT(ms/token)、TTFT(ms)、显存峰值(GB)、是否 enforce_eager、
-    vLLM 版本、以及本次运行的完整环境指纹（写在 CSV 头部）
-
-为什么用 prompt_token_ids 而不是文本
-------------------------------------
-输入长度是这张表的一个维度，必须精确。用文本反推 token 数会引入 ±3% 的抖动，
-而 B=1 场景下 TPOT 的收益只有 5%–15%，抖动足以吞掉结论。
-
-测不到的指标一律写 __FILL__
---------------------------
-vLLM 不同版本的 RequestOutput.metrics 字段不同。缺失时写 __FILL__ 并在终端
-告警，**绝不根据总时长反推 TPOT**——那不是测量，是估算。
-
-用法
-----
-    python -m benchmarks.baseline_matrix --model /models/Qwen2.5-7B-Instruct
-    python -m benchmarks.baseline_matrix --model ... --batches 1,8 --dry-run
-
-TODO
-----
-[ ] 支持 AWQ 4bit（需要另一个模型路径，用 --model-awq 传入，避免混测）
-[ ] 支持 prefix caching 命中率控制（当前强制关闭，保证与优化后可比）
-[ ] 增加 --repeat 3 取中位数，当前单次运行（长跑成本高）
-[ ] 把 nsys 的 kernel 总数与 Elementwise 占比并入本表（需先跑 profiling）
-
-验收标准
---------
-- CSV 覆盖全部矩阵组合，无缺失格；缺失组合必须显式写 __FILL__ 而不是跳过
-- 同一配置连跑两次，吞吐差异 < 5%
-- 无 vLLM 或无 MODEL_PATH 时 exit 0 并打印设置方法（不产生假数据）
-"""
+"""基线宽表。后续任何收益都回到这张表上算差值。"""
 from __future__ import annotations
 
 import argparse

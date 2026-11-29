@@ -1,37 +1,7 @@
-// =============================================================================
-// v2_coalesced.cu —— V2 全局内存合并访存
-//
-// 文件职责
-// --------
-// 只改一件事：让同一个 warp 的 32 个线程访问连续的全局地址。
-// 做法是把「线程索引 -> (row, col)」的映射改成 warp 内线程沿 N 维连续，
-// 并让 A 的访问沿 K 维连续（两者不可能同时最优，V3 用 SMEM 解决这个矛盾）。
-//
-// 核心改动 vs V1
-// --------------
-// C 的写入与 B 的读取改为列方向连续（coalesced），A 的读取广播到 warp。
-// 单次访存从 32 次 32B 事务合并为 1 次 128B 事务。
-//
-// 预期硬件事实
-// ------------
-// - sectors/request 从 ~32 降到 ~4（128B = 4 个 sector）
-// - dram 有效带宽上升，但总访存量仍远高于理论值（没有复用）
-// - 预期达 cuBLAS 比例：8%–12%（__FILL__）
-//
-// TODO
-// ----
-// [ ] 实现合并索引（当前 kernel body 仍为 V1 逻辑，属 SKELETON）
-// [ ] 用 ncu 的 l1tex sectors/request 对比 V1，把两个数字写进 results/
-// [ ] 注意 bank conflict 与合并是两件事：本版只看全局访存，不涉及 SMEM
-//
-// 验收标准
-// --------
-// - error_cnt == 0；gflops > V1 的 1.5 倍（合并带来的是量级改善，不该只有几个点）
-// - ncu 中 l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum 相对 V1 下降 5 倍以上
-// =============================================================================
+// V2 骨架。合并让 warp 沿 N 连续，A 侧就只能广播，两者靠 SMEM 兼得
 #include "gemm_harness.h"
 
-// SKELETON: 当前为 V1 逻辑，保证可编译、可对拍、可出数（数字无效，仅验证流水线）
+// SKELETON：仍是 V1 逻辑，gflops 不能入表
 __global__ void sgemm_v2(const float* __restrict__ A,
                          const float* __restrict__ B,
                          float* __restrict__ C,

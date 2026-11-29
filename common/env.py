@@ -1,27 +1,4 @@
-"""common/env.py —— 环境指纹与测量纪律。
-
-文件职责
---------
-1. 采集本次运行的硬件/软件指纹：GPU 型号与显存、驱动、CUDA、torch、triton、vLLM、
-   SM/显存实时时钟、随机种子。
-2. 以注释行形式写入任何结果文件头部（CSV 前若干行 `# key=value`），
-   保证「每个数字都可追溯到某次运行」。
-3. 固定随机种子；可选固定 GPU 时钟（nvidia-smi -lgc / -lmc，需 root）。
-
-TODO
-----
-[ ] 多卡场景逐卡采集时钟（当前只取 device 0），并在 CSV 中增加 gpu_index 列
-[ ] 把 subprocess 调 nvidia-smi 换成 pynvml，减少每次 benchmark 的进程开销
-[ ] 记录 MIG 分区、PCIe 链路代数与宽度（TP 实验需要 lnk 速率做带宽折算）
-[ ] 记录 ncu 计数器权限探测结果（W0 前置阻断项，见 README 边界一节）
-
-验收标准
---------
-- `python -m common.env --print` 在无 GPU 机器上 exit 0，缺失字段为 null 并打印 WARN
-- 任意结果 CSV 首行以 `# env` 开头，且包含 gpu/gpu_mem_gb/driver/cuda/torch/triton/
-  vllm/clock_sm_mhz/clock_mem_mhz/seed 九个键（缺失值写 null，不允许省略键）
-- `set_seed(1234)` 后同一脚本两次运行的 torch.rand 序列逐位相同
-"""
+"""环境指纹。峰值算力用 clocks.max.sm 的常数，别用实测 clocks.sm。"""
 from __future__ import annotations
 
 import argparse
@@ -110,13 +87,8 @@ def gpu_info() -> Dict[str, Any]:
 
 
 def clocks() -> Dict[str, Optional[int]]:
-    """返回当前 SM / 显存时钟与 SM 最高时钟（MHz）。缺失时为 None。
-
-    为什么必须同时采 `clocks.max.sm`：算力峰值要用**最高**时钟，而 `clocks.sm`
-    是**当前**时钟——笔记本 GPU 空闲时读到的可能是 1890，满载后读到 2100 或 2600。
-    实测两次运行分别读到 1890 与 2600，导致同一份代码的 %peak 分母差了 37%
-    （11612 vs 15977 GFLOPS），把 7.7% 算成了 5.6%。峰值分母必须是常数。
-    """
+    """当前 SM / 显存 / SM 最高时钟，缺失为 None。
+    峰值分母必须用 clocks.max.sm：实测读到 1890 与 2600，%peak 差 37%（11612 vs 15977 GFLOPS）"""
     out: Dict[str, Optional[int]] = {"clock_sm_mhz": None, "clock_mem_mhz": None,
                                      "clock_max_sm_mhz": None}
     raw = _run([

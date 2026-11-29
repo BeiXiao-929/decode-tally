@@ -1,40 +1,4 @@
-"""benchmarks/plot.py —— 把 results/ 下的 CSV 画成报告用的图。
-
-文件职责
---------
-一张总览图 + 三张分图：
-    results/fig_gemm.png   八版 SGEMM 的 GFLOPS 与 cuBLAS 比例（只画可信尺寸）
-    results/fig_ops.png    三个融合算子的加速比随 N 变化（验证「小 batch 收益最大」）
-    results/fig_serve.png  TPOT / 吞吐随并发变化（验证「收益随 batch 收窄」）
-    results/fig_overview.png  2x2 总览（README 首屏用这张），四个面板直接重绘，不拼贴
-
-约定
-----
-- 只读 CSV，不重跑实验；缺数据的分图跳过并在图上写 "no data"，不画假点
-- 每张图脚注写环境指纹（GPU 型号 / torch / cuda / 源 CSV），否则图不可引用
-- __FILL__ 视为缺失：转成 NaN 后自动断线，避免把占位符当 0 画出来
-- SGEMM 只画 2048³：512³ 的 block 数不足 24 个 SM、1024³ 个别行 spread 到 36%，
-  画上去只会让人比较不可比的点
-
-为什么要英文字符串
-------------------
-matplotlib 默认字体（DejaVu Sans）没有中文字形，中文会渲染成方框（tofu）。
-本机没装中文字体，硬写中文的图在 GitHub 上是不可读的——所以图内的文字一律英文，
-中文解释留在 README 与 docs/ 里（那些地方有正确的字体栈）。
-
-TODO
-----
-[ ] 增加 nsys 拆解图（kernel 数 / Elementwise 占比随 batch 变化），需 profiling 先跑
-[ ] 增加 ncu 对比条形图（dram 吞吐、long_scoreboard 前后对比）
-[ ] 支持 --theme paper（白底、字号加大）用于简历附图
-
-验收标准
---------
-- results/ 为空时脚本 exit 0 并提示「先跑 make bench-gemm / bench-ops」
-- 生成的 PNG 中不出现 __FILL__ 字样（缺失值不落图）
-- 同一份 CSV 重复出图逐像素一致（无随机性）
-- 图内不出现方框（tofu）：只用 ASCII 与西文
-"""
+"""results/*.csv 出报告图。只画可信尺寸，分母崩掉的那格不画。"""
 from __future__ import annotations
 
 import argparse

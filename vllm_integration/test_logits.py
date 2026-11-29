@@ -1,36 +1,4 @@
-"""vllm_integration/test_logits.py —— 挂载前后的一致性验证（三层中的前两层）。
-
-文件职责
---------
-1. op 层：custom op 的数值与 fake/meta 推导（CPU 可跑，不需要 vLLM）
-2. 模型层：同一权重、同一 prompt、同一随机种子下，挂载前后的
-   - 单步 top-20 logprobs 差异（要求 max|Δ| < 1e-2 且 top-1 一致）
-   - 贪心 32 token 逐 token 完全一致
-3. 结果落盘到 results/logits_diff_<ts>.json，头部带环境指纹
-
-为什么用 logprobs 而不是直接拿 hidden states
--------------------------------------------
-vLLM 的公开 API 不暴露每层 hidden states；`SamplingParams(logprobs=K)`
-返回的是「采样前的分布」的 top-K，这已经足以证明算子没有改变数值：
-一个 RMSNorm 写错，top-20 的排序会在第一步就崩，不需要 128 步。
-
-前提
-----
-    export MODEL_PATH=/models/Qwen2.5-7B-Instruct
-    pytest vllm_integration/test_logits.py -q -m vllm
-
-TODO
-----
-[ ] 增加采样解码下的分布统计量对比（当前只做贪心，采样需固定 seed + 多样本）
-[ ] 增加「只挂 RMSNorm」与「只挂 SwiGLU」的分别验证，定位是哪个算子引入差异
-[ ] 把 logprobs 差异画成分布图，检查是否系统性偏移（fp16 累加误差应无偏）
-
-验收标准
---------
-- 无 vLLM 时 `pytest -q` 不 fail、不 error，只 skip，并给出设置 MODEL_PATH 的提示
-- 挂载后 top-1 token 完全一致，max|Δlogprob| < 1e-2
-- 贪心 32 token 逐 token 相同；不同则测试必须打印首个分歧位置
-"""
+"""挂载前后一致性验证：op 层数值 + fake 推导，CPU 就能跑。"""
 from __future__ import annotations
 
 import os

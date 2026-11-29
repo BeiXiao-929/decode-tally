@@ -1,27 +1,4 @@
-"""common/timing.py —— 统一计时 harness。
-
-文件职责
---------
-所有 benchmark 必须走这里的 bench()，禁止各脚本自带一套计时逻辑。原因：
-测量方式的差异（是否同步、是否 flush L2、取均值还是中位数）足以造成 10% 级偏差，
-而本项目的核心结论正是 5%–15% 的 TPOT 降幅，测量口径必须唯一。
-
-- CUDA 路径：torch.cuda.Event 逐轮打点，前后 synchronize，报告中位数 + P10/P90
-- CPU 路径：perf_counter，用于无卡机器的逻辑自检（不作为性能结论）
-- 可选 flush_l2：每轮前写一遍 64MB 缓冲，避免上一轮的热数据留在 L2 抬高带宽
-  （评价访存受限算子时默认开启，评价大 GEMM 时按需开启）
-
-TODO
-----
-[ ] 增加 nvml 功耗采样，输出每轮功耗与 SM 时钟波动，用于剔除降频轮次
-[ ] 增加 interleaved A/B 交替测量模式，消除长跑热衰减对前后对比的系统性偏差
-
-验收标准
---------
-- 同一 kernel 连续两次 bench() 的 median 差异 < 3%（锁频后）
-- 返回字典必含 median_ms / p10_ms / p90_ms / min_ms / iters 五个键
-- 无 CUDA 时 bench() 仍返回同结构结果，unit 字段为 "ms_wall"
-"""
+"""统一计时 harness。所有 benchmark 必须走 bench()，禁止各脚本自带一套计时。"""
 from __future__ import annotations
 
 import time
@@ -75,13 +52,7 @@ def bench(
     flush: bool = False,
     label: str = "",
 ) -> Dict[str, Any]:
-    """测量 fn 的单次耗时分布（毫秒）。
-
-    纪律（与 docs/technical_report.md 3.1 节一致）：
-      - warmup=20：丢弃冷启动；JIT/autotune 在 warmup 内完成
-      - iters=100：取中位数而非均值，规避偶发降频与调度抖动
-      - 前后各一次 synchronize，避免异步计时偏小
-    """
+    """单次耗时分布（ms）。warmup 丢冷启动，iters 取中位数不取均值，前后各 synchronize。"""
     # warmup 同样要 flush，否则 warmup 阶段的热 L2 会污染第一轮计时
     for _ in range(warmup):
         if flush:

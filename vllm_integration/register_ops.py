@@ -1,42 +1,7 @@
-"""vllm_integration/register_ops.py —— 用 torch.library 注册 custom op（含 fake/meta）。
-
-文件职责
---------
-1. 把 triton_ops 的三个融合算子注册成 PyTorch 一等公民：
-       torch.ops.decode_kernels.fused_add_rmsnorm(x, residual, weight, eps)
-       torch.ops.decode_kernels.fused_rope(x, cos, sin, position_ids)
-       torch.ops.decode_kernels.fused_swiglu(gate, up)
-2. 为每个 op 提供 **fake/meta 实现**：只推导 shape/dtype，不碰设备。
-   这是 CUDA Graph 与 torch.compile 的入场券——没有它，图捕获阶段无法推导
-   输出形状与 dtype，直接 graph break 或 raise。
-3. 显式注册 autograd：推理场景不支持反向，但必须**明确报错**而不是静默返回 None。
-   （vLLM 只做推理，但模型权重带 requires_grad=False，不注册会触发
-     "custom op with no autograd" 的告警，埋下后面 capture 失败的伏笔。）
-
-为什么走 custom op 而不是改模型源码
-----------------------------------
-见 docs/vllm_integration.md 的 ADR-002：不改上游可升级、错误边界清晰、
-且迫使你理解 dispatch key / fake tensor / autograd 注册这三件事。
-
-TODO
-----
-[ ] 增加 out= 变体（in-place 写调用方传入的缓冲区），进一步减少图内分配
-[ ] 为 fused_rope 注册 vmap 规则（当前 torch.compile 走 fallback）
-[ ] 增加 `torch.library.opcheck` 自检用例（验证 fake 实现与真实实现一致）
-[ ] 若目标 vLLM 版本要求 register_fake 走 `impl` 的 "Meta" key，补一份兼容实现
-
-验收标准
---------
-- `python -m vllm_integration.register_ops --check` 三个 op 均可调用且 fake 推导正确
-- `torch.library.opcheck(op, args)` 全绿（有卡机器上）
-- 重复 import 不报 "already registered"（有幂等保护）
-"""
-# 注意：本文件**不能**加 `from __future__ import annotations`。
-# 加了之后所有注解都会变成字符串（PEP 563），而 torch.library.custom_op 的
-# schema 推导（infer_schema）不做字符串解析，会直接报
-#   ValueError: Parameter x has unsupported type Tensor
-#   ... Got func with signature (x: 'Tensor', ...)   ← 注意注解带引号
-# 这是本文件唯一一处需要"注解必须是真对象"的地方，改回 postponed evaluation 会立刻复现。
+"""注册 decode_kernels 的 4 个 custom op。缺 fake 实现，图捕获直接 break。"""
+# 本文件不能加 `from __future__ import annotations`
+# 注解会变成字符串，custom_op 的 infer_schema 不解析字符串，直接 ValueError
+# 报错长这样：Got func with signature (x: 'Tensor', ...)，注意引号
 
 import argparse
 import sys
@@ -51,21 +16,14 @@ from triton_ops.swiglu import fused_swiglu as _swiglu
 from triton_ops.swiglu import fused_swiglu_packed as _swiglu_packed
 
 LIB_NS = "decode_kernels"
-# 注册后的 op 名。用于幂等判断与注册后自检，两处别写两份字符串。
 OPS = ("fused_add_rmsnorm", "fused_rope", "fused_swiglu", "fused_swiglu_packed")
 _REGISTERED = False
 
 
 def _already_registered() -> bool:
-    """是否四个 op 都真的在 dispatch 表里。
-
-    坑（已踩）：`torch.ops.<ns>` 是**懒代理**——`getattr(torch.ops, "随便什么名字")`
-    都会返回一个 `_OpNamespace` 对象，不会抛 AttributeError。所以按"命名空间存在"
-    判断会让 `register()` 永远提前返回，op 一个都没注册；等到调用时才在
-    `torch.ops.decode_kernels.fused_add_rmsnorm` 这一行炸出
-    `'_OpNamespace' object has no attribute ...`，离原因已经很远。
-    正确做法是逐个探测具体的 op。
-    """
+    # torch.ops.<ns> 是懒代理，getattr 任何名字都不抛
+    # 按"命名空间存在"判断会让 register 永远提前 return，op 一个都没注册
+    # 必须逐个探测具体 op
     ns = getattr(torch.ops, LIB_NS, None)
     if ns is None:
         return False
@@ -73,11 +31,7 @@ def _already_registered() -> bool:
 
 
 def _register_inference_only_autograd(op, backward) -> None:
-    """给推理专用 op 挂一个"用了就报错"的反向。
-
-    参数名在 torch 2.4 前后变过：老版本 `register_autograd(backward, kwargs=...)`，
-    新版本去掉了 `kwargs`。为这点差异卡在版本上不值得，两种都试一次。
-    """
+    # torch 2.4 前后 register_autograd 的 kwargs 参数去掉了，两种都试
     try:
         op.register_autograd(backward, kwargs={})
     except TypeError:
@@ -85,15 +39,11 @@ def _register_inference_only_autograd(op, backward) -> None:
 
 
 def register(verbose: bool = True) -> None:
-    """幂等注册三个 op。重复调用安全。"""
     global _REGISTERED
     if _REGISTERED or _already_registered():
         _REGISTERED = True
         return
 
-    # ---------------------------------------------------------------- #
-    # 1) Fused Residual Add + RMSNorm（两个输出：y 与写回的残差）
-    # ---------------------------------------------------------------- #
     @torch.library.custom_op(f"{LIB_NS}::fused_add_rmsnorm", mutates_args=())
     def fused_add_rmsnorm(x: Tensor, residual: Tensor, weight: Tensor,
                           eps: float) -> Tuple[Tensor, Tensor]:
@@ -101,7 +51,7 @@ def register(verbose: bool = True) -> None:
 
     @fused_add_rmsnorm.register_fake
     def _(x: Tensor, residual: Tensor, weight: Tensor, eps: float):
-        # 只推导元信息：形状与 dtype 必须与真实实现严格一致，否则图捕获会错
+        # 形状与 dtype 必须和真实实现严格一致，差一点图捕获就错
         return torch.empty_like(x), torch.empty_like(residual)
 
     def _add_rmsnorm_backward(ctx, grad_y, grad_res):
@@ -111,9 +61,6 @@ def register(verbose: bool = True) -> None:
 
     _register_inference_only_autograd(fused_add_rmsnorm, _add_rmsnorm_backward)
 
-    # ---------------------------------------------------------------- #
-    # 2) Fused RoPE
-    # ---------------------------------------------------------------- #
     @torch.library.custom_op(f"{LIB_NS}::fused_rope", mutates_args=())
     def fused_rope(x: Tensor, cos: Tensor, sin: Tensor,
                    position_ids: Tensor) -> Tensor:
@@ -128,9 +75,6 @@ def register(verbose: bool = True) -> None:
 
     _register_inference_only_autograd(fused_rope, _rope_backward)
 
-    # ---------------------------------------------------------------- #
-    # 3) Fused SwiGLU
-    # ---------------------------------------------------------------- #
     @torch.library.custom_op(f"{LIB_NS}::fused_swiglu", mutates_args=())
     def fused_swiglu(gate: Tensor, up: Tensor) -> Tensor:
         return _swiglu(gate, up)
@@ -144,11 +88,8 @@ def register(verbose: bool = True) -> None:
 
     _register_inference_only_autograd(fused_swiglu, _swiglu_backward)
 
-    # ---------------------------------------------------------------- #
-    # 4) Fused SwiGLU（packed 形式：[N, 2H]，vLLM gate_up_proj 的真实布局）
-    #    单独注册而不复用上面那个，是因为 schema 不同（单入参 vs 双入参），
-    #    fake 实现也必须分别写，否则形状推导会拿到错误的 hidden。
-    # ---------------------------------------------------------------- #
+    # packed 版单独注册：单入参 vs 双入参，schema 不同
+    # fake 也必须分开写，否则形状推导会拿错 hidden
     @torch.library.custom_op(f"{LIB_NS}::fused_swiglu_packed", mutates_args=())
     def fused_swiglu_packed(packed: Tensor) -> Tensor:
         return _swiglu_packed(packed)
@@ -163,8 +104,7 @@ def register(verbose: bool = True) -> None:
 
     _register_inference_only_autograd(fused_swiglu_packed, _swiglu_packed_backward)
 
-    # 注册后自检：torch.library 的 API 在 2.4 前后有过变化，
-    # 静默失败（装饰器执行了但 op 没进表）比报错更难查，所以这里直接断言。
+    # 静默失败（装饰器跑了但没进表）比报错难查，直接断言
     missing = [n for n in OPS if not hasattr(torch.ops.decode_kernels, n)]
     if missing:
         raise RuntimeError(
@@ -176,9 +116,6 @@ def register(verbose: bool = True) -> None:
         print(f"[register] 已注册 {LIB_NS}::" + " / ".join(OPS))
 
 
-# --------------------------------------------------------------------------- #
-# 便捷封装：让 patch 层与测试都只依赖这一处
-# --------------------------------------------------------------------------- #
 def op_add_rmsnorm(x: Tensor, residual: Tensor, weight: Tensor,
                    eps: float = 1e-6) -> Tuple[Tensor, Tensor]:
     register(verbose=False)
@@ -220,7 +157,7 @@ def _check() -> int:
     o = op_swiglu(g, u)
     assert o.shape == g.shape, "fused_swiglu 形状错误"
 
-    # fake 实现一致性：用 meta device 走一遍（不需要 GPU）
+    # 用 meta device 验 fake 推导，不需要 GPU
     try:
         m = torch.empty(4, 256, device="meta")
         ym, sm = op_add_rmsnorm(m, m, torch.empty(256, device="meta"), 1e-6)

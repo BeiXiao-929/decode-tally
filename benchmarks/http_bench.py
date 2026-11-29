@@ -1,27 +1,4 @@
-"""benchmarks/http_bench.py —— 不依赖 vllm CLI 的服务层压测（纯 stdlib + 流式 SSE）。
-
-为什么需要它
-------------
-`serve_bench.py` 走 `vllm bench serve`，但那要求 vLLM 装在同一环境里。当服务跑在
-另一个环境（比如 Windows 侧、SGLang 或容器里）时，本机只有 HTTP 端口可用，此时仍要能测
-TPOT / TTFT / 吞吐。本脚本只依赖 Python 标准库，任何能发 HTTP 的地方都能跑。
-
-指标口径（与 vLLM / SGLang OpenAI 接口对齐）
---------------------------------------------
-- TTFT  = 请求发出 → 第一个带内容的 SSE chunk 到达
-- TPOT  = (最后一个 chunk - 第一个 chunk) / (输出 token 数 - 1)
-- tok/s = 总输出 token 数 / 墙钟时间
-- 优先使用流式末帧 `usage.completion_tokens`（via `stream_options.include_usage`），
-  退回按内容 chunk 计数；避免服务端合并 chunk 时 TPOT 被高估
-- 支持 `--input-lens` 与 `--out-len` 矩阵（如 `--out-len 64,128`），用于分离
-  prefill（TTFT）与 decode（TPOT）随 batch/并发的瓶颈迁移
-
-用法
-----
-    python -m benchmarks.http_bench --model Qwen3.5-4B-AWQ-4bit \
-        --concurrency 1,2,4,8,16 --input-lens 128 --out-len 64,128 \
-        --weight-gb 2.3 --out results/e2e_cb
-"""
+"""纯 stdlib 的 HTTP 压测。服务在别的 venv/容器里时用这个，不依赖 vLLM 环境。"""
 from __future__ import annotations
 
 import argparse

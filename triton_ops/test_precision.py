@@ -1,32 +1,4 @@
-"""triton_ops/test_precision.py —— 三个融合算子的精度对拍。
-
-文件职责
---------
-1. reference 层自检：`ref_*` 与 `baseline_*` 必须数值一致（CPU 可跑，smoke 用）
-2. 融合算子对拍：fp16 下 rtol 1e-2 / atol 1e-3 内与 fp32 参考实现一致
-3. 边界值覆盖：全 0、全负、极小（1e-6）、极大（1e3）、含 inf 的 mask 行为
-4. 逐项报告：最大绝对误差、最大相对误差、超差元素数（不接受「看起来一样」）
-
-为什么 fp16 的容差放到 1e-2
----------------------------
-fp16 只有 10 位尾数，hidden=4096 的归约累加在 fp32 里做仍有顺序差异，
-参考实现用 PyTorch 的 reduction 树，Triton 用 warp shuffle 树，两者不同。
-1e-2 是社区（vLLM/Triton 教程）验证过的量级；超过即说明实现有 bug，
-不要靠放宽容差掩盖。
-
-TODO
-----
-[ ] 增加 bf16 用例（容差需单独标定，bf16 尾数只有 7 位）
-[ ] 增加 fp32 用例作为上限参考（应能到 1e-5）
-[ ] 增加 ragged 形状（H 非 2 的幂，如 3584、5120）的覆盖
-[ ] 与 vLLM 原生 RMSNorm 做交叉对拍（需要安装 vllm）
-
-验收标准
---------
-- `pytest triton_ops/test_precision.py -q -k "reference or torch_baseline"` 无卡也能全绿
-- 有卡机器上 `pytest -q -m triton` 全绿，且日志中每个用例打印三个误差指标
-- 任一用例超差时报错信息必须包含 max_abs / max_rel / 超差元素数
-"""
+"""三个融合算子对拍：ref_* 与 baseline_* 必须数值一致。"""
 from __future__ import annotations
 
 import pytest

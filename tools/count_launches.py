@@ -1,32 +1,4 @@
-"""tools/count_launches.py —— 数「每次调用提交了几次 kernel launch」。
-
-为什么需要这个工具
-------------------
-WSL2 的 CUPTI 不上报 *kernel activity*（ncu 报 ERR_NVGPUCTRPERM，nsys 的
-`cuda_gpu_kern_sum` 直接 SKIPPED），但 *API activity* 是通的。融合算子的论证
-核心本来就是"每步提交几次 launch"，这个数在 API 层，用 nsys 的
-`cuda_api_sum` 报告能取到 `cudaLaunchKernel` 的次数。
-
-所以流程是（每个 (算子, 实现) 单独一个进程，次数才能精确归属）：
-
-    for op in rmsnorm rope swiglu; do
-      for impl in baseline fused; do
-        nsys profile -t cuda --force-overwrite true -o /tmp/l_${op}_${impl} \
-            python -m tools.count_launches --op $op --impl $impl --iters 20
-        nsys stats --report cuda_api_sum /tmp/l_${op}_${impl}.nsys-rep \
-            | grep -i cudaLaunchKernel
-      done
-    done
-
-每次调用的 kernel 数 = cudaLaunchKernel 次数 / (iters + warmup)。
-
-边界（必须写进报告）
---------------------
-- 这是**提交次数**，不是 kernel 执行时间；一次 launch 可能包含 grid 内多个 block，
-  但对应一个 kernel，所以在本场景下次数 == kernel 数。
-- 若 nsys 报告里连 cudaLaunchKernel 都没有，说明 API 层也被截断：该列写
-  `N/A（WSL 无 CUPTI 事件）`，不要按代码结构推断后当实测。
-"""
+"""数每次调用提交了几个 launch。WSL2 的 CUPTI 不报 kernel activity，只能从 API 层数。"""
 from __future__ import annotations
 
 import argparse

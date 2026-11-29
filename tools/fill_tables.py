@@ -1,26 +1,5 @@
-"""tools/fill_tables.py —— 把 results/*.csv 的真实数据回填进 README 的自动区块。
-
-设计约束（为什么这么做）
-------------------------
-1. **只改标记之间**：README 里用 `<!-- AUTO:name -->` … `<!-- /AUTO:name -->` 圈出
-   表格，脚本只替换这段，正文判读、脚注、其他 __FILL__ 一律不碰。
-   这样"自动填充"不会把人工写的分析覆盖掉，也不会误改别的表格。
-2. **没有数据就不动**：某张表需要的数据不在 CSV 里时，保持原样并写进报告，
-   绝不生成占位数字。这是 __FILL__ 纪律的延续。
-3. **可 dry-run**：`--dry-run` 只打印将要写入的内容，不落盘。
-
-用法
-----
-    python -m tools.fill_tables --dry-run      # 预览
-    python -m tools.fill_tables                # 写入 README
-    python -m tools.fill_tables --dump-columns # 打印 CSV 列名（排查键名不匹配）
-
-验收标准
---------
-- 对同一份 CSV 连跑两次，README 内容不变（幂等）
-- CSV 缺失时退出码 0，README 不被修改，报告里写明缺什么
-- 生成的表格列数与 README 原有表头一致
-"""
+"""把 results/*.csv 回填进 README 的 AUTO 区块。
+只改 <!-- AUTO --> 之间，正文、脚注、其他 __FILL__ 一律不动"""
 from __future__ import annotations
 
 import argparse
@@ -278,13 +257,7 @@ def build_gemm() -> Optional[str]:
 
 
 def load_launch_counts() -> Dict[str, Dict[str, str]]:
-    """读 results/launch_counts.csv（nsys cuda_api_sum 的 cudaLaunchKernel + cuLaunchKernel ÷ 调用次数）。
-
-    为什么要这个文件：WSL2 的 CUPTI 不上报 kernel 活动，`torch.profiler` 与 nsys 的
-    kernel 报告都拿不到数；但 API 活动是通的，所以"每次调用发了几次 launch"可以测。
-    注意 CUDA 有两套发射 API：torch 走 cudaLaunchKernel（Runtime），Triton 走
-    cuLaunchKernel（Driver），只数一个会漏掉另一半。
-    """
+    """读 launch_counts.csv。CUDA 两套发射 API：torch 走 Runtime、Triton 走 Driver，只数一个漏一半"""
     f = REPO / "results" / "launch_counts.csv"
     if not f.exists():
         return {}

@@ -1,38 +1,5 @@
-"""cuda_gemm/benchmark.py —— 八版 SGEMM + cuBLAS 的统一驱动。
-
-文件职责
---------
-1. 用 nvcc 把 v1..v8 与 cublas_ref 编到 build/（.gitignore 已忽略），逐个跑
-2. 解析每份程序的 `RESULT {json}` 行，按形状汇总成一张宽表
-3. 计算 ratio_to_cublas（每个版本相对同形状 cuBLAS 的 GFLOPS 比值）
-4. 写 results/cuda_gemm_<timestamp>.csv，头部带环境指纹
-5. 控制台直接打印 Markdown 表，便于贴进 README / 报告
-
-为什么用「编译 + 子进程」而不是 torch.utils.cpp_extension
----------------------------------------------------------
-V1 到 V8 是渐进版本，需要各自独立的可执行文件，才能在 ncu 下按版本单独采集，
-也才能保证每次只测一个 kernel（同进程内多次 launch 会让 ncu 重放变慢且互相污染）。
-代价是编译时间，用 --versions 控制范围即可。
-
-用法
-----
-    python -m cuda_gemm.benchmark --sizes 512,1024,2048
-    python -m cuda_gemm.benchmark --versions v1,v3,v8 --sizes 1024 --iters 200
-    python -m cuda_gemm.benchmark --dry-run          # 只打印命令，不执行
-
-TODO
-----
-[ ] 支持 --shapes 文件（多形状批量），当前只支持方形 M=N=K
-[ ] 增加 split-K 形状（M=1, N=11008, K=4096 这类 GEMV 退化形态）
-[ ] 编译并行化（当前串行 nvcc，8 个版本约 30 秒）
-
-验收标准
---------
-- 输出 CSV 含列：version,M,N,K,median_ms,p10_ms,p90_ms,gflops,gbytes,
-  error_max,error_cnt,ratio_to_cublas,arch
-- 无 nvcc 时打印明确的安装提示并 exit 0（不阻塞 smoke）
-- ratio_to_cublas 的分布能复现出文档中 V1 3%–5%、V8 65%–75% 的量级趋势
-"""
+"""八版 SGEMM + cuBLAS 统一驱动：nvcc 编到 build/，解析 RESULT 行汇成宽表。
+版本间差异必须来自 kernel，编译参数与测量协议保持一致"""
 from __future__ import annotations
 
 import argparse
@@ -78,15 +45,9 @@ def detect_arch() -> str:
 
 
 def detect_peak_gflops(clk_mhz: Optional[float], allow: bool = False) -> Optional[float]:
-    """FP32 理论峰值 = SM 数 × 128 (每 SM 每 cycle 的 FP32 lane) × 2 (FMA) × 最高时钟。
-
-    分母必须用**最高**时钟（clocks.max.sm），不能用当前时钟：后者随负载/降频在
-    1890–2600 之间漂移，会让同一份代码的 %peak 差 37%。
-
-    为什么要有这一列：ratio_to_cublas 的分母本身会随尺寸抖动（同一张卡上
-    cuBLAS 在 1024 能跑到 74% 峰值、在 2048 掉到 46%），比值跟着一起抖，
-    拿它当主指标会被追问得很被动。pct_peak 是绝对坐标，跨尺寸可比。
-    """
+    """FP32 峰值 = SM × 128 lane × 2(FMA) × 最高时钟。
+    调用方要传 clocks.max.sm；回退到当前时钟时 %peak 不可信（1890–2600 漂，差 37%）
+    pct_peak 是绝对坐标，cuBLAS 比值会随尺寸抖（74% → 46%）"""
     if not allow or not clk_mhz:
         return None
     try:
@@ -200,6 +161,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # 纪律：分母不可信 → 这一列写 __FILL__，不猜。
     peak_gflops = args.peak_gflops
     if peak_gflops is None and args.peak_auto:
+        # 拿不到 max.sm 就退到当前时钟，这一列会偏，报告里要写明来源
         peak_gflops = detect_peak_gflops(
             env_info.get("clock_max_sm_mhz") or env_info.get("clock_sm_mhz"),
             allow=True)
