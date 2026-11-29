@@ -5,7 +5,7 @@
 | **这是什么** | 把 Decode 的 Norm / RoPE / SwiGLU 融合成单 kernel 挂进 vLLM，用 nsys + ncu 归因每一毫秒的收益 |
 | **现在到哪一步** | 算子、SGEMM、归因已实测；vLLM 内集成**未验证**（服务在 WSL 外，patch 注入不进） |
 | **最值得看的数字** | decode 实测 **135 GB/s = 峰值 50%**；融合收益里 **84.5% 来自少发 launch** |
-| **怎么复现** | `make smoke`（无 GPU）→ `make repro`（需 GPU，约 5 分钟） |
+| **怎么复现** | `make smoke`（需 CPU torch，无需 GPU）→ `make repro`（需 GPU，约 5 分钟） |
 
 姊妹仓库：[serve-tally](https://github.com/BeiXiao-929/serve-tally) 测服务层并发与瓶颈迁移；
 [train-tally](https://github.com/BeiXiao-929/train-tally) 算训练侧显存、通信与 MFU。

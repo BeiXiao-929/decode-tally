@@ -55,6 +55,7 @@ smoke:
 	@echo "== [1/4] 环境指纹 =="
 	@$(PY) -m common.env --print || (echo "FAIL: common.env 不可用"; exit 1)
 	@echo "== [2/4] reference 层正确性（CPU 可跑）=="
+	@$(PY) -c "import torch" 2>/dev/null || (echo "FAIL: reference 对拍依赖 torch，没有它这一步会全 skip"; echo "      pip install torch --index-url https://download.pytorch.org/whl/cpu"; exit 1)
 	@$(PY) -m pytest triton_ops/test_precision.py -q -k "reference or torch_baseline" || exit 1
 	@echo "== [3/4] 工具链 =="
 	@$(NVCC) --version >/dev/null 2>&1 && echo "nvcc: OK" || echo "nvcc: MISSING (cuda_gemm 无法编译，其余模块不受影响)"
@@ -65,6 +66,7 @@ smoke:
 	@echo "smoke: PASS"
 
 test: lint-eol
+	@$(PY) -c "import torch" 2>/dev/null || (echo "FAIL: 无 torch 时 pytest 会把用例全 skip 并返回 0，不能当通过"; echo "      pip install torch --index-url https://download.pytorch.org/whl/cpu"; exit 1)
 	@$(PY) -m pytest -q --tb=short
 
 test-gpu:
