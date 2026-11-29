@@ -13,9 +13,6 @@ constexpr int THREADS_Y = BM / TM;
 constexpr int NTHREADS = THREADS_X * THREADS_Y;
 constexpr int A_PER_THREAD = (BM * BK) / NTHREADS;
 constexpr int B_PER_THREAD = (BK * BN) / NTHREADS;
-// TODO: A_VEC / B_VEC 声明后没用过，-Wunused 会报，确认是留着还是删
-constexpr int A_VEC = (BM * BK / 4) / NTHREADS;
-constexpr int B_VEC = (BK * BN / 4) / NTHREADS;
 }  // namespace
 
 __global__ void sgemm_v6(const float* __restrict__ A,
