@@ -2,8 +2,9 @@
 1 首次调用触发 JIT / 2 动态 shape 重编译 / 3 图内 .item() 同步
 4 图内分配固化指针 / 5 输出未写回调用方缓冲
 
-坑：坏写法在 capture 中途抛异常后，captures_underway 会停在非零
+坑：capture 中途抛 CUDA 错误后，captures_underway 停在非零
 同进程后续所有 torch.cuda.graph() 都在 empty_cache 崩（INTERNAL ASSERT FAILED）
+纯 Python 异常不触发——只有 sticky error 让 capture_end 跑不完（2.4.1 实测）
 报错点常落在模式 4/5，根因在 1/3 —— 所以坏写法一律子进程跑"""
 from __future__ import annotations
 
