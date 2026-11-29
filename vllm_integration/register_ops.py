@@ -1,7 +1,8 @@
 """注册 decode_kernels 的 4 个 custom op。缺 fake 实现，图捕获直接 break。"""
-# 本文件不能加 `from __future__ import annotations`
-# 注解会变成字符串，custom_op 的 infer_schema 不解析字符串，直接 ValueError
-# 报错长这样：Got func with signature (x: 'Tensor', ...)，注意引号
+# 本文件不能加 `from __future__ import annotations`（限 torch 2.4.x）
+# 2.4 的 infer_schema 直接比 param.annotation，字符串注解不在白名单
+# 报错：Parameter x has unsupported type Tensor，签名里的 'Tensor' 带引号
+# 2.6 起 infer_schema 会先把字符串注解 eval 回类型，这条限制随之消失；本项目锁 2.4.1
 
 import argparse
 import sys
