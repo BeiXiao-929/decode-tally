@@ -12,6 +12,10 @@ NVCC      ?= nvcc
 ARCH      ?= sm_89
 SEED      ?= 1234
 SIZES     ?= 512,1024,2048
+# 骨架版本（v2/v4/v8）默认不跑：它们的 kernel 体还是 V1 逻辑，跑出来的数字会顶掉
+# README 表里的「N/A（骨架）」，还会把倍数链的基数换错（V5 会被算成 6.09x）。
+# 只想确认骨架能编译时：make bench-gemm GEMM_VERSIONS=v1,v2
+GEMM_VERSIONS ?= v1,v3,v5,v6,v7
 BATCHES   ?= 1,8,32
 MODEL     ?= $(MODEL_PATH)
 
@@ -80,7 +84,7 @@ lint-eol:
 
 bench-gemm:
 	@mkdir -p results build
-	@$(PY) -m cuda_gemm.benchmark --sizes $(SIZES) --seed $(SEED)
+	@$(PY) -m cuda_gemm.benchmark --sizes $(SIZES) --seed $(SEED) --versions $(GEMM_VERSIONS)
 
 bench-ops:
 	@mkdir -p results
