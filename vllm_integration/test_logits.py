@@ -11,7 +11,8 @@ torch = pytest.importorskip("torch")
 from common import io
 from common.env import collect, set_seed
 from triton_ops import reference as R
-from vllm_integration.register_ops import op_add_rmsnorm, op_swiglu_packed
+from triton_ops.rope import build_tables
+from vllm_integration.register_ops import op_add_rmsnorm, op_rope, op_swiglu_packed
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "")
 HAS_VLLM = True
@@ -55,6 +56,68 @@ def test_fake_impl_shapes_on_meta():
 
     out = op_swiglu_packed(torch.empty(7, 2048, device="meta"))
     assert out.shape == (7, 1024)
+
+    ro = op_rope(
+        torch.empty(7, 8, 64, device="meta"),
+        torch.empty(32, 32, device="meta"),
+        torch.empty(32, 32, device="meta"),
+        torch.empty(7, dtype=torch.long, device="meta"),
+    )
+    assert ro.shape == (7, 8, 64)
+
+
+def test_patch_rope_gqa_with_mock_module(monkeypatch):
+    """用轻量 mock 验证 GQA（num_heads != num_kv_heads）下 RoPE patch 与 restore。"""
+    import sys
+    import types
+    from vllm_integration import monkey_patch as mp
+
+    class _DummyRotary:
+        def __init__(self, head_size=64, max_pos=32):
+            self.head_size = head_size
+            self.rotary_dim = head_size
+            self.is_neox_style = True
+            cos, sin = build_tables(max_pos=max_pos, head_dim=head_size)
+            self.cos_sin_cache = torch.cat([cos, sin], dim=-1)
+
+        def forward(self, positions, query, key=None):
+            raise RuntimeError("应走 monkey_patch 分支而非原始 forward")
+
+    fake_pkg = types.ModuleType("vllm")
+    fake_me = types.ModuleType("vllm.model_executor")
+    fake_layers = types.ModuleType("vllm.model_executor.layers")
+    fake_rope_mod = types.ModuleType("vllm.model_executor.layers.rotary_embedding")
+    fake_rope_mod.RotaryEmbedding = _DummyRotary
+    for name, mod in [
+        ("vllm", fake_pkg),
+        ("vllm.model_executor", fake_me),
+        ("vllm.model_executor.layers", fake_layers),
+        ("vllm.model_executor.layers.rotary_embedding", fake_rope_mod),
+    ]:
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    assert mp.patch_rope() is True
+    try:
+        rot = _DummyRotary(head_size=64, max_pos=32)
+        pos = torch.tensor([0, 3, 7, 15])
+        q = torch.randn(4, 8 * 64)
+        k = torch.randn(4, 2 * 64)  # GQA: 8 query heads vs 2 kv heads
+        qo, ko = rot.forward(pos, q, k)
+        assert qo.shape == q.shape and ko.shape == k.shape
+        cos, sin = rot.cos_sin_cache[:, :32], rot.cos_sin_cache[:, 32:]
+        torch.testing.assert_close(
+            qo.reshape(4, 8, 64),
+            R.ref_rope(q.reshape(4, 8, 64), cos.index_select(0, pos), sin.index_select(0, pos)),
+            rtol=1e-5, atol=1e-5,
+        )
+        torch.testing.assert_close(
+            ko.reshape(4, 2, 64),
+            R.ref_rope(k.reshape(4, 2, 64), cos.index_select(0, pos), sin.index_select(0, pos)),
+            rtol=1e-5, atol=1e-5,
+        )
+    finally:
+        mp.restore()
+        assert not hasattr(_DummyRotary, "__decode_kernels_patched__")
 
 
 # --------------------------------------------------------------------------- #

@@ -12,7 +12,7 @@ from typing import Callable, List, Optional
 
 import torch
 
-from vllm_integration.register_ops import op_add_rmsnorm, op_swiglu_packed
+from vllm_integration.register_ops import op_add_rmsnorm, op_rope, op_swiglu_packed
 
 _ORIGINALS: dict = {}
 _PATCHED: List[str] = []
@@ -90,29 +90,77 @@ def patch_silu_and_mul() -> bool:
     return True
 
 
+def patch_rope() -> bool:
+    """挂载 RotaryEmbedding.forward（支持 GQA：query/key 的 head 数可不同）。"""
+    try:
+        mod = importlib.import_module("vllm.model_executor.layers.rotary_embedding")
+    except Exception as exc:
+        _log(f"跳过 RotaryEmbedding：import 失败（{exc}）")
+        return False
+
+    cls = getattr(mod, "RotaryEmbedding", None)
+    if cls is None:
+        _log("跳过 RotaryEmbedding：模块中找不到该类")
+        return False
+    if getattr(cls, "__decode_kernels_patched__", False):
+        return True
+
+    orig = cls.forward
+    _ORIGINALS[("RotaryEmbedding", "forward")] = orig
+
+    @functools.wraps(orig)
+    def forward(self, positions: torch.Tensor, query: torch.Tensor,
+                key: Optional[torch.Tensor] = None):
+        # 仅在 rotate-half (is_neox_style=True) + 全 rotary_dim + 一维 positions 时走融合核
+        cache = getattr(self, "cos_sin_cache", None)
+        head_size = getattr(self, "head_size", None)
+        rotary_dim = getattr(self, "rotary_dim", head_size)
+        is_neox = getattr(self, "is_neox_style", True)
+        if (key is None or cache is None or head_size is None
+                or not is_neox or rotary_dim != head_size
+                or positions.dim() != 1 or query.dim() not in (2, 3)
+                or cache.shape[-1] != head_size):
+            return orig(self, positions, query, key)
+
+        half = head_size // 2
+        cos_table = cache[:, :half].contiguous()
+        sin_table = cache[:, half:].contiguous()
+        pos_1d = positions.reshape(-1)
+        n_tok = pos_1d.shape[0]
+        if query.shape[0] != n_tok or key.shape[0] != n_tok:
+            return orig(self, positions, query, key)
+
+        q_3d = query.reshape(n_tok, -1, head_size)
+        k_3d = key.reshape(n_tok, -1, head_size)
+        q_out = op_rope(q_3d, cos_table, sin_table, pos_1d).reshape(query.shape)
+        k_out = op_rope(k_3d, cos_table, sin_table, pos_1d).reshape(key.shape)
+        return q_out, k_out
+
+    cls.forward = forward
+    cls.__decode_kernels_patched__ = True
+    _PATCHED.append("RotaryEmbedding.forward -> fused_rope")
+    _log("已挂载 RotaryEmbedding.forward -> decode_kernels::fused_rope")
+    return True
+
+
 def patch_rope_documented() -> None:
-    # RoPE 不自动挂：各版本 forward 签名不同，GQA 下 key 的 head 数还和 query 不一样
-    _log(
-        "RoPE 未自动挂载。方案：在 RotaryEmbedding.forward 里把 "
-        "`query, key = apply_rotary_emb(query, key, cos, sin)` 之后的两处旋转"
-        "替换为一次 fused_rope(query, cos_table, sin_table, positions)，"
-        "并注意 key 的 head 数与 query 不同（GQA）。"
-        "必须先确认该版本的 forward 签名与 cos/sin 是否已 gather 成 per-token 表。"
-    )
+    patch_rope()
 
 
 def apply(enable_logging: bool = True,
-          with_rope: bool = False) -> List[str]:
+          with_rope: bool = False,
+          only: Optional[str] = None) -> List[str]:
+    """only: None=全挂；"rmsnorm"/"swiglu"=只挂一个，用于二分定位数值偏差。"""
     if os.environ.get("DECODE_KERNELS_DISABLE") == "1":
         _log("DECODE_KERNELS_DISABLE=1，跳过挂载")
         return []
     ok: List[str] = []
-    if patch_rmsnorm():
+    if only in (None, "rmsnorm") and patch_rmsnorm():
         ok.append("RMSNorm")
-    if patch_silu_and_mul():
+    if only in (None, "swiglu") and patch_silu_and_mul():
         ok.append("SiluAndMul")
-    if with_rope:
-        patch_rope_documented()
+    if with_rope and patch_rope():
+        ok.append("RotaryEmbedding")
     if enable_logging:
         _log(f"挂载完成：{ok if ok else '无（vLLM 未安装或版本不匹配）'}")
         _log("注意：patch 必须发生在 LLM() 构造之前，否则模型已固化了原始 forward。")
@@ -120,9 +168,13 @@ def apply(enable_logging: bool = True,
 
 
 def restore() -> None:
+    _MOD_MAP = {
+        "RMSNorm": "vllm.model_executor.layers.layernorm",
+        "SiluAndMul": "vllm.model_executor.layers.activation",
+        "RotaryEmbedding": "vllm.model_executor.layers.rotary_embedding",
+    }
     for (cls_name, meth), fn in list(_ORIGINALS.items()):
-        mod_name = ("vllm.model_executor.layers.layernorm" if cls_name == "RMSNorm"
-                    else "vllm.model_executor.layers.activation")
+        mod_name = _MOD_MAP.get(cls_name, "vllm.model_executor.layers.activation")
         try:
             mod = importlib.import_module(mod_name)
             cls = getattr(mod, cls_name)
@@ -148,7 +200,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="挂载/检查 vLLM custom op")
     ap.add_argument("--dry-run", action="store_true",
                     help="只检查能否定位到目标类，不实际替换")
-    ap.add_argument("--with-rope", action="store_true", help="同时打印 RoPE 挂载方案")
+    ap.add_argument("--with-rope", action="store_true", help="同时挂载 RotaryEmbedding.forward（支持 GQA）")
     args = ap.parse_args(argv)
 
     try:
@@ -164,6 +216,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for name, mod, cls in [
             ("RMSNorm", "vllm.model_executor.layers.layernorm", "RMSNorm"),
             ("SiluAndMul", "vllm.model_executor.layers.activation", "SiluAndMul"),
+            ("RotaryEmbedding", "vllm.model_executor.layers.rotary_embedding", "RotaryEmbedding"),
         ]:
             try:
                 m = importlib.import_module(mod)
