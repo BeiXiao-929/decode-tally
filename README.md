@@ -1,11 +1,11 @@
-# DecodeTally 解码统计：LLM Decode 访存与发射归因
+# DecodeTally 解码统计：LLM Decode 算子融合与性能归因
 
 | | |
 |---|---|
-| **这是什么** | 把 Decode 的 Norm / RoPE / SwiGLU 融合成单 kernel 挂进 vLLM，用 nsys + ncu 归因每一毫秒的收益 |
-| **现在到哪一步** | 算子、SGEMM、归因已实测；vLLM 内集成**未验证**（服务在 WSL 外，patch 注入不进） |
-| **最值得看的数字** | decode 实测 **135 GB/s = 峰值 50%**；融合收益里 **84.5% 来自少发 launch** |
-| **怎么复现** | `make smoke`（需 CPU torch，无需 GPU）→ `make repro`（需 GPU，约 5 分钟） |
+| **这是什么** | 面向 LLM Decode 阶段的 Triton 融合算子库（Add-RMSNorm / RoPE / SwiGLU）、渐进式 CUDA SGEMM 与 `torch.library.custom_op` vLLM V1 集成插件 |
+| **当前状态** | 单算子基准（L2 flush）、`nsys` 双 API 发射拆解、5 类 CUDA Graph 失效模式单测与 5 阶段 SGEMM（V7 达 cuBLAS 74.7%）已实测；vLLM 真机 E2E A/B 与 `ncu` 硬件计数器待原生 Linux 环境补测 |
+| **核心实测结果** | Decode 实测带宽 **135 GB/s（峰值 50%）**；融合收益中 **84.5%** 来自消除 kernel launch（N=1 加速 1.50×–4.71×） |
+| **怎么复现** | `make smoke`（纯 CPU 自检）→ `make repro`（需 GPU，约 5 分钟） |
 
 姊妹仓库：[serve-tally](https://github.com/BeiXiao-929/serve-tally) 测服务层并发与瓶颈迁移；
 [train-tally](https://github.com/BeiXiao-929/train-tally) 算训练侧显存、通信与 MFU。
@@ -179,8 +179,7 @@ N=1、三算子合计（推导见 [profiling/attribution_report.md](profiling/at
 | 哪一列是实测、哪一列是回填、哪张图缺失 | [docs/data_availability.md](docs/data_availability.md) |
 | 技术报告（可单独发出去） | [docs/technical_report.md](docs/technical_report.md) |
 
-不做三件事：多卡推理并行、量化算法本身、训练框架。也不做比 cuBLAS 更快的 SGEMM（V8 做到 60%–75% 就停）——
-这三件都能堆话题，但会把「一条因果链讲透」这件事稀释掉。
+不做三件事：多卡推理并行、量化算法本身、训练框架。SGEMM 聚焦内存层级与指令发射演化（已实测的 V1/V3/V5/V6/V7 中，V7 达 cuBLAS 74.7%，V2/V4/V8 保留对照骨架），不做比 cuBLAS 更快的通用矩阵乘——把主题聚焦在「一条因果链讲透」。
 
 ---
 
@@ -257,7 +256,7 @@ nvcc --version && python -c "import torch;print(torch.__version__, torch.version
 ```
 decode-tally/
 ├── common/              # 环境指纹、计时、结果落盘（所有层共用）
-├── cuda_gemm/           # 八版 SGEMM + cuBLAS，独立
+├── cuda_gemm/           # 渐进式 SGEMM（5 版实测 + 3 版对照骨架）+ cuBLAS，独立
 ├── triton_ops/          # 三个融合算子 + 参考实现 + 访存账本
 ├── vllm_integration/    # custom op 注册 + patch + 五类失败模式
 ├── benchmarks/           # 基线宽表、服务压测、合成 decode、出图
