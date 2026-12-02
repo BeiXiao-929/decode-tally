@@ -25,6 +25,7 @@ Thumbs.db
 results/*.tmp
 results/*.raw
 results/*.json
+!results/paged_bench_*.json
 results/*.md.bak
 results/**/*.tmp
 # FILL_REPORT.md 是 make fill 的产物，一次运行就能重建；
@@ -67,3 +68,6 @@ build/
 *.fatbin
 *.sass
 cuobjdump_*.txt
+
+# ---------- nvcc 编译产物（每台机器重新编）----------
+cuda_gemm/*_test
